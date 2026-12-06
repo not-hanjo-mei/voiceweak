@@ -1,0 +1,433 @@
+//go:build amd64 && !purego
+
+#include "textflag.h"
+
+// Folds upper 128 bits of YMM into lower 128 bits of XMM (MUST run before any
+// VEX-128 scalar VFMADD231SS on XREG, which zeroes bits [255:128]).
+#define FOLD_Y(YREG, XREG) \
+	VEXTRACTF128 $1, YREG, X14; \
+	VADDPS       X14, XREG, XREG
+
+// Horizontal sum of 4-lane float32 XMM into lane 0, then accumulate into off(dst).
+#define HSUM4_ADD(XREG, DST, OFF) \
+	VHADDPS      XREG, XREG, XREG; \
+	VHADDPS      XREG, XREG, XREG; \
+	VADDSS       OFF(DST), XREG, XREG; \
+	VMOVSS       XREG, OFF(DST)
+
+// func addMatMulF32Tile4AVX2(dst, x, w *float32, out, inp int)
+// Accumulates 4 timesteps x all `out` rows (2 output rows per inner pass,
+// 8 independent YMM accumulators = 64 floats in flight).
+TEXT ·addMatMulF32Tile4AVX2(SB), NOSPLIT, $0-40
+	MOVQ dst+0(FP), AX
+	MOVQ x+8(FP), BX
+	MOVQ w+16(FP), CX
+	MOVQ out+24(FP), DX
+	MOVQ inp+32(FP), R8
+
+	// Compute dst1..dst3 pointers (stride = out*4).
+	MOVQ DX, R9
+	SHLQ $2, R9
+	LEAQ (AX)(R9*1), R13
+	LEAQ (R13)(R9*1), R14
+	LEAQ (R14)(R9*1), R15
+
+	// SI = (inp &^ 7) * 4 (vector byte limit), R8 = inp * 4 (row byte stride).
+	MOVQ R8, SI
+	ANDQ $-8, SI
+	SHLQ $2, SI
+	SHLQ $2, R8
+
+	// Compute x1..x3 pointers.
+	LEAQ (BX)(R8*1), R10
+	LEAQ (R10)(R8*1), R11
+	LEAQ (R11)(R8*1), R12
+
+row2_loop:
+	CMPQ DX, $2
+	JL   row1_check
+
+	LEAQ (CX)(R8*1), R9 // w1 = w0 + inp*4
+	VXORPS Y0, Y0, Y0
+	VXORPS Y1, Y1, Y1
+	VXORPS Y2, Y2, Y2
+	VXORPS Y3, Y3, Y3
+	VXORPS Y4, Y4, Y4
+	VXORPS Y5, Y5, Y5
+	VXORPS Y6, Y6, Y6
+	VXORPS Y7, Y7, Y7
+
+	XORQ DI, DI
+	CMPQ DI, SI
+	JGE  row2_tail
+
+row2_vec:
+	VMOVUPS (CX)(DI*1), Y8
+	VMOVUPS (R9)(DI*1), Y9
+	VMOVUPS (BX)(DI*1), Y10
+	VMOVUPS (R10)(DI*1), Y11
+	VMOVUPS (R11)(DI*1), Y12
+	VMOVUPS (R12)(DI*1), Y13
+
+	VFMADD231PS Y8, Y10, Y0
+	VFMADD231PS Y8, Y11, Y1
+	VFMADD231PS Y8, Y12, Y2
+	VFMADD231PS Y8, Y13, Y3
+	VFMADD231PS Y9, Y10, Y4
+	VFMADD231PS Y9, Y11, Y5
+	VFMADD231PS Y9, Y12, Y6
+	VFMADD231PS Y9, Y13, Y7
+
+	ADDQ $32, DI
+	CMPQ DI, SI
+	JL   row2_vec
+
+row2_tail:
+	FOLD_Y(Y0, X0)
+	FOLD_Y(Y1, X1)
+	FOLD_Y(Y2, X2)
+	FOLD_Y(Y3, X3)
+	FOLD_Y(Y4, X4)
+	FOLD_Y(Y5, X5)
+	FOLD_Y(Y6, X6)
+	FOLD_Y(Y7, X7)
+row2_tail_loop:
+	CMPQ DI, R8
+	JGE  row2_store
+	VMOVSS (CX)(DI*1), X8
+	VMOVSS (R9)(DI*1), X9
+	VMOVSS (BX)(DI*1), X10
+	VMOVSS (R10)(DI*1), X11
+	VMOVSS (R11)(DI*1), X12
+	VMOVSS (R12)(DI*1), X13
+	VFMADD231SS X8, X10, X0
+	VFMADD231SS X8, X11, X1
+	VFMADD231SS X8, X12, X2
+	VFMADD231SS X8, X13, X3
+	VFMADD231SS X9, X10, X4
+	VFMADD231SS X9, X11, X5
+	VFMADD231SS X9, X12, X6
+	VFMADD231SS X9, X13, X7
+	ADDQ $4, DI
+	JMP  row2_tail_loop
+
+row2_store:
+	HSUM4_ADD(X0, AX, 0)
+	HSUM4_ADD(X1, R13, 0)
+	HSUM4_ADD(X2, R14, 0)
+	HSUM4_ADD(X3, R15, 0)
+	HSUM4_ADD(X4, AX, 4)
+	HSUM4_ADD(X5, R13, 4)
+	HSUM4_ADD(X6, R14, 4)
+	HSUM4_ADD(X7, R15, 4)
+
+	LEAQ (R9)(R8*1), CX // w += 2 * inp * 4
+	ADDQ $8, AX
+	ADDQ $8, R13
+	ADDQ $8, R14
+	ADDQ $8, R15
+	SUBQ $2, DX
+	JMP  row2_loop
+
+row1_check:
+	CMPQ DX, $1
+	JL   done4
+
+	VXORPS Y0, Y0, Y0
+	VXORPS Y1, Y1, Y1
+	VXORPS Y2, Y2, Y2
+	VXORPS Y3, Y3, Y3
+	XORQ DI, DI
+	CMPQ DI, SI
+	JGE  row1_tail
+
+row1_vec:
+	VMOVUPS (CX)(DI*1), Y8
+	VMOVUPS (BX)(DI*1), Y10
+	VMOVUPS (R10)(DI*1), Y11
+	VMOVUPS (R11)(DI*1), Y12
+	VMOVUPS (R12)(DI*1), Y13
+	VFMADD231PS Y8, Y10, Y0
+	VFMADD231PS Y8, Y11, Y1
+	VFMADD231PS Y8, Y12, Y2
+	VFMADD231PS Y8, Y13, Y3
+	ADDQ $32, DI
+	CMPQ DI, SI
+	JL   row1_vec
+
+row1_tail:
+	FOLD_Y(Y0, X0)
+	FOLD_Y(Y1, X1)
+	FOLD_Y(Y2, X2)
+	FOLD_Y(Y3, X3)
+row1_tail_loop:
+	CMPQ DI, R8
+	JGE  row1_store
+	VMOVSS (CX)(DI*1), X8
+	VMOVSS (BX)(DI*1), X10
+	VMOVSS (R10)(DI*1), X11
+	VMOVSS (R11)(DI*1), X12
+	VMOVSS (R12)(DI*1), X13
+	VFMADD231SS X8, X10, X0
+	VFMADD231SS X8, X11, X1
+	VFMADD231SS X8, X12, X2
+	VFMADD231SS X8, X13, X3
+	ADDQ $4, DI
+	JMP  row1_tail_loop
+
+row1_store:
+	HSUM4_ADD(X0, AX, 0)
+	HSUM4_ADD(X1, R13, 0)
+	HSUM4_ADD(X2, R14, 0)
+	HSUM4_ADD(X3, R15, 0)
+
+done4:
+	VZEROUPPER
+	RET
+
+// func addMatMulF32Tile1AVX2(dst, x, w *float32, out, inp int)
+// Accumulates 1 timestep x all `out` rows (4 output rows per inner pass).
+TEXT ·addMatMulF32Tile1AVX2(SB), NOSPLIT, $0-40
+	MOVQ dst+0(FP), AX
+	MOVQ x+8(FP), BX
+	MOVQ w+16(FP), CX
+	MOVQ out+24(FP), DX
+	MOVQ inp+32(FP), R8
+
+	MOVQ R8, SI
+	ANDQ $-8, SI
+	SHLQ $2, SI
+	SHLQ $2, R8
+
+t1_row4:
+	CMPQ DX, $4
+	JL   t1_row1
+	LEAQ (CX)(R8*1), R9
+	LEAQ (R9)(R8*1), R10
+	LEAQ (R10)(R8*1), R11
+	VXORPS Y0, Y0, Y0
+	VXORPS Y1, Y1, Y1
+	VXORPS Y2, Y2, Y2
+	VXORPS Y3, Y3, Y3
+	XORQ DI, DI
+	CMPQ DI, SI
+	JGE  t1_row4_tail
+
+t1_row4_vec:
+	VMOVUPS (BX)(DI*1), Y8
+	VMOVUPS (CX)(DI*1), Y9
+	VMOVUPS (R9)(DI*1), Y10
+	VMOVUPS (R10)(DI*1), Y11
+	VMOVUPS (R11)(DI*1), Y12
+	VFMADD231PS Y8, Y9, Y0
+	VFMADD231PS Y8, Y10, Y1
+	VFMADD231PS Y8, Y11, Y2
+	VFMADD231PS Y8, Y12, Y3
+	ADDQ $32, DI
+	CMPQ DI, SI
+	JL   t1_row4_vec
+
+t1_row4_tail:
+	FOLD_Y(Y0, X0)
+	FOLD_Y(Y1, X1)
+	FOLD_Y(Y2, X2)
+	FOLD_Y(Y3, X3)
+t1_row4_tail_loop:
+	CMPQ DI, R8
+	JGE  t1_row4_store
+	VMOVSS (BX)(DI*1), X8
+	VMOVSS (CX)(DI*1), X9
+	VMOVSS (R9)(DI*1), X10
+	VMOVSS (R10)(DI*1), X11
+	VMOVSS (R11)(DI*1), X12
+	VFMADD231SS X8, X9, X0
+	VFMADD231SS X8, X10, X1
+	VFMADD231SS X8, X11, X2
+	VFMADD231SS X8, X12, X3
+	ADDQ $4, DI
+	JMP  t1_row4_tail_loop
+
+t1_row4_store:
+	HSUM4_ADD(X0, AX, 0)
+	HSUM4_ADD(X1, AX, 4)
+	HSUM4_ADD(X2, AX, 8)
+	HSUM4_ADD(X3, AX, 12)
+	LEAQ (R11)(R8*1), CX
+	ADDQ $16, AX
+	SUBQ $4, DX
+	JMP  t1_row4
+
+t1_row1:
+	CMPQ DX, $1
+	JL   t1_done
+	VXORPS Y0, Y0, Y0
+	XORQ DI, DI
+	CMPQ DI, SI
+	JGE  t1_row1_tail
+
+t1_row1_vec:
+	VMOVUPS (BX)(DI*1), Y8
+	VMOVUPS (CX)(DI*1), Y9
+	VFMADD231PS Y8, Y9, Y0
+	ADDQ $32, DI
+	CMPQ DI, SI
+	JL   t1_row1_vec
+
+t1_row1_tail:
+	FOLD_Y(Y0, X0)
+t1_row1_tail_loop:
+	CMPQ DI, R8
+	JGE  t1_row1_store
+	VMOVSS (BX)(DI*1), X8
+	VMOVSS (CX)(DI*1), X9
+	VFMADD231SS X8, X9, X0
+	ADDQ $4, DI
+	JMP  t1_row1_tail_loop
+
+t1_row1_store:
+	HSUM4_ADD(X0, AX, 0)
+	ADDQ R8, CX
+	ADDQ $4, AX
+	DECQ DX
+	JMP  t1_row1
+
+t1_done:
+	VZEROUPPER
+	RET
+
+// func accVPMULHRSW4AVX2(a0, a1, a2, a3 *int32, row *int16, x0, x1, x2, x3 int32, n int)
+// Precondition: n > 0 && n % 16 == 0.
+TEXT ·accVPMULHRSW4AVX2(SB), NOSPLIT, $0-64
+	MOVQ a0+0(FP), AX
+	MOVQ a1+8(FP), BX
+	MOVQ a2+16(FP), CX
+	MOVQ a3+24(FP), DX
+	MOVQ row+32(FP), SI
+	MOVQ n+56(FP), DI
+
+	MOVL x0+40(FP), R8
+	VMOVD R8, X0
+	VPBROADCASTW X0, Y0
+
+	MOVL x1+44(FP), R8
+	VMOVD R8, X1
+	VPBROADCASTW X1, Y1
+
+	MOVL x2+48(FP), R8
+	VMOVD R8, X2
+	VPBROADCASTW X2, Y2
+
+	MOVL x3+52(FP), R8
+	VMOVD R8, X3
+	VPBROADCASTW X3, Y3
+
+hrsw4_loop:
+	VMOVDQU (SI), Y4
+
+	VPMULHRSW Y0, Y4, Y5
+	VPMOVSXWD X5, Y6
+	VEXTRACTI128 $1, Y5, X7
+	VPMOVSXWD X7, Y7
+	VPADDD (AX), Y6, Y6
+	VPADDD 32(AX), Y7, Y7
+	VMOVDQU Y6, (AX)
+	VMOVDQU Y7, 32(AX)
+
+	VPMULHRSW Y1, Y4, Y5
+	VPMOVSXWD X5, Y6
+	VEXTRACTI128 $1, Y5, X7
+	VPMOVSXWD X7, Y7
+	VPADDD (BX), Y6, Y6
+	VPADDD 32(BX), Y7, Y7
+	VMOVDQU Y6, (BX)
+	VMOVDQU Y7, 32(BX)
+
+	VPMULHRSW Y2, Y4, Y5
+	VPMOVSXWD X5, Y6
+	VEXTRACTI128 $1, Y5, X7
+	VPMOVSXWD X7, Y7
+	VPADDD (CX), Y6, Y6
+	VPADDD 32(CX), Y7, Y7
+	VMOVDQU Y6, (CX)
+	VMOVDQU Y7, 32(CX)
+
+	VPMULHRSW Y3, Y4, Y5
+	VPMOVSXWD X5, Y6
+	VEXTRACTI128 $1, Y5, X7
+	VPMOVSXWD X7, Y7
+	VPADDD (DX), Y6, Y6
+	VPADDD 32(DX), Y7, Y7
+	VMOVDQU Y6, (DX)
+	VMOVDQU Y7, 32(DX)
+
+	ADDQ $32, SI
+	ADDQ $64, AX
+	ADDQ $64, BX
+	ADDQ $64, CX
+	ADDQ $64, DX
+	SUBQ $16, DI
+	JG   hrsw4_loop
+
+	VZEROUPPER
+	RET
+
+// func accVPMULHRSW1AVX2(acc *int32, row *int16, xq int32, n int)
+// Precondition: n > 0 && n % 16 == 0.
+TEXT ·accVPMULHRSW1AVX2(SB), NOSPLIT, $0-32
+	MOVQ acc+0(FP), AX
+	MOVQ row+8(FP), SI
+	MOVL xq+16(FP), R8
+	MOVQ n+24(FP), DI
+
+	VMOVD R8, X0
+	VPBROADCASTW X0, Y0
+
+hrsw1_loop:
+	VMOVDQU (SI), Y4
+	VPMULHRSW Y0, Y4, Y5
+	VPMOVSXWD X5, Y6
+	VEXTRACTI128 $1, Y5, X7
+	VPMOVSXWD X7, Y7
+	VPADDD (AX), Y6, Y6
+	VPADDD 32(AX), Y7, Y7
+	VMOVDQU Y6, (AX)
+	VMOVDQU Y7, 32(AX)
+
+	ADDQ $32, SI
+	ADDQ $64, AX
+	SUBQ $16, DI
+	JG   hrsw1_loop
+
+	VZEROUPPER
+	RET
+
+// func accI8F32AVX2(tmp *float32, row *int8, xv float32, n int)
+// Precondition: n > 0 && n % 16 == 0.
+TEXT ·accI8F32AVX2(SB), NOSPLIT, $0-32
+	MOVQ tmp+0(FP), AX
+	MOVQ row+8(FP), SI
+	VBROADCASTSS xv+16(FP), Y0
+	MOVQ n+24(FP), DI
+
+i8_loop:
+	VMOVQ (SI), X1
+	VPMOVSXBD X1, Y1
+	VCVTDQ2PS Y1, Y1
+	VMOVUPS (AX), Y2
+	VFMADD231PS Y0, Y1, Y2
+	VMOVUPS Y2, (AX)
+
+	VMOVQ 8(SI), X3
+	VPMOVSXBD X3, Y3
+	VCVTDQ2PS Y3, Y3
+	VMOVUPS 32(AX), Y4
+	VFMADD231PS Y0, Y3, Y4
+	VMOVUPS Y4, 32(AX)
+
+	ADDQ $16, SI
+	ADDQ $64, AX
+	SUBQ $16, DI
+	JG   i8_loop
+
+	VZEROUPPER
+	RET

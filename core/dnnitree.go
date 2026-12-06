@@ -230,81 +230,13 @@ func (q *QMat) AddMatMul(dst, x []float32, T int) {
 	work := func(t0, t1 int) {
 		out := q.Out
 		inp := q.In
-		scales := q.RowScale
-		if q.Fmt == 32 {
-			body := q.F32
-			for t := t0; t < t1; t++ {
-				xr := x[t*inp : (t+1)*inp]
-				dr := dst[t*out : (t+1)*out]
-				for j := 0; j < out; j++ {
-					row := body[j*inp : (j+1)*inp]
-					var sum float32
-					for c := 0; c < inp; c++ {
-						sum += row[c] * xr[c]
-					}
-					dr[j] += sum
-				}
-			}
-			return
-		}
-		if q.Fmt == 16 {
-			k := float32(int32(1) << q.Shift)
-			invK := 1.0 / k
-			body := q.I16
-			acc := make([]int32, out)
-			for t := t0; t < t1; t++ {
-				for j := range acc {
-					acc[j] = 0
-				}
-				xr := x[t*inp : (t+1)*inp]
-				for c := 0; c < inp; c++ {
-					v := xr[c] * k
-					var xq int32
-					if v >= 32767.0 {
-						xq = 32767
-					} else if v <= -32768.0 {
-						xq = -32768
-					} else {
-						xq = int32(math.RoundToEven(float64(v)))
-					}
-					if xq == 0 {
-						continue
-					}
-					row := body[c*out : (c+1)*out]
-					for j := 0; j < out; j++ {
-						acc[j] += (xq*int32(row[j]) + 0x4000) >> 15
-					}
-				}
-				dr := dst[t*out : (t+1)*out]
-				for j := 0; j < out; j++ {
-					dr[j] += float32(acc[j]) * (scales[j] * invK)
-				}
-			}
-			return
-		}
-		// Fmt == 8 (int8 weights normalized by 1/128; verified corr=0.999926 vs float32 charembeds).
-		const inv128 = float32(1.0 / 128.0)
-		body := q.I8
-		tmp := make([]float32, out)
-		for t := t0; t < t1; t++ {
-			for j := range tmp {
-				tmp[j] = 0
-			}
-			xr := x[t*inp : (t+1)*inp]
-			for c := 0; c < inp; c++ {
-				xv := xr[c]
-				if xv == 0 {
-					continue
-				}
-				row := body[c*out : (c+1)*out]
-				for j := 0; j < out; j++ {
-					tmp[j] += xv * float32(row[j])
-				}
-			}
-			dr := dst[t*out : (t+1)*out]
-			for j := 0; j < out; j++ {
-				dr[j] += tmp[j] * (scales[j] * inv128)
-			}
+		switch q.Fmt {
+		case 32:
+			addMatMulF32(dst, x, q.F32, t0, t1, out, inp)
+		case 16:
+			addMatMulI16(dst, x, q.I16, q.RowScale, q.Shift, t0, t1, out, inp)
+		default:
+			addMatMulI8(dst, x, q.I8, q.RowScale, t0, t1, out, inp)
 		}
 	}
 
@@ -656,25 +588,67 @@ func ParseGnc1v0(n *DnniNode) (*Gnc1v0, error) {
 }
 
 func (g *Gnc1v0) Forward(x, cond []float32, T int) []float32 {
-	z := g.ConvX.Forward(x, T)
-	if g.ConvC != nil && cond != nil {
-		cc := g.ConvC.Forward(cond, T)
-		for i := range z {
-			z[i] += cc[i]
-		}
-	}
 	h := g.HidDim
+	z := make([]float32, T*2*h)
 	out := make([]float32, T*h)
-	for t := 0; t < T; t++ {
-		zr := z[t*2*h : (t+1)*2*h]
-		or := out[t*h : (t+1)*h]
-		for j := 0; j < h; j++ {
-			th := float32(math.Tanh(float64(zr[j])))
-			sg := float32(1.0 / (1.0 + math.Exp(float64(-zr[h+j]))))
-			or[j] = th * sg
+	g.forwardInto(out, z, x, cond, T)
+	return out
+}
+
+// forwardInto computes gated tanh(a)*sigmoid(b) reusing caller-owned z (len >= T*2*h)
+// and dst (len >= T*h) buffers to avoid per-layer WaveNet allocations.
+func (g *Gnc1v0) forwardInto(dst, z, x, cond []float32, T int) {
+	h := g.HidDim
+	dim2 := 2 * h
+	bx := g.ConvX.Bias
+	if g.ConvC != nil && cond != nil {
+		bc := g.ConvC.Bias
+		// Pre-combine ConvX.Bias + ConvC.Bias into z[0:dim2], then tile across T.
+		for j := 0; j < dim2; j++ {
+			z[j] = bx[j] + bc[j]
+		}
+		for t := 1; t < T; t++ {
+			copy(z[t*dim2:(t+1)*dim2], z[:dim2])
+		}
+		g.ConvX.AddForward(z, x, T)
+		g.ConvC.AddForward(z, cond, T)
+	} else {
+		for t := 0; t < T; t++ {
+			copy(z[t*dim2:(t+1)*dim2], bx)
+		}
+		g.ConvX.AddForward(z, x, T)
+	}
+
+	actRange := func(t0, t1 int) {
+		for t := t0; t < t1; t++ {
+			zr := z[t*dim2 : (t+1)*dim2]
+			or := dst[t*h : (t+1)*h]
+			for j := 0; j < h; j++ {
+				th := float32(math.Tanh(float64(zr[j])))
+				sg := float32(1.0 / (1.0 + math.Exp(float64(-zr[h+j]))))
+				or[j] = th * sg
+			}
 		}
 	}
-	return out
+	nWorkers := runtime.GOMAXPROCS(0)
+	if nWorkers <= 1 || T*h < 16384 || T < 8 {
+		actRange(0, T)
+		return
+	}
+	if nWorkers > T {
+		nWorkers = T
+	}
+	var wg sync.WaitGroup
+	wg.Add(nWorkers)
+	for w := 0; w < nWorkers; w++ {
+		t0 := w * T / nWorkers
+		t1 := (w + 1) * T / nWorkers
+		go func(a, b int) {
+			defer wg.Done()
+			actRange(a, b)
+		}(t0, t1)
+	}
+	wg.Wait()
 }
 
 // Ncwnv0 is the Non-Causal WaveNet stack shared by vocoder.dnni and am.dnni.
@@ -727,25 +701,55 @@ func ParseNcwnv0(n *DnniNode) (*Ncwnv0, error) {
 }
 
 func (w *Ncwnv0) Forward(x, cond []float32, T int) []float32 {
+	hid := w.HidDim
 	var skip []float32
 	if w.CondSkip != nil && cond != nil {
 		skip = w.CondSkip.Forward(cond, T)
 	} else {
-		skip = make([]float32, T*w.HidDim)
+		skip = make([]float32, T*hid)
 	}
-	h := x
+	if len(w.Blocks) == 0 || T <= 0 {
+		return skip
+	}
+	// Preallocate reusable scratch buffers across all WaveNet layers so long
+	// vocoder sequences allocate O(1) times instead of O(layers).
+	zBuf := make([]float32, T*2*hid)
+	gBuf := make([]float32, T*hid)
+	var hA, hB []float32
+	if len(w.Blocks) > 1 {
+		hA = make([]float32, T*hid)
+	}
+	if len(w.Blocks) > 2 {
+		hB = make([]float32, T*hid)
+	}
+	curH := x
 	for i := range w.Blocks {
-		g := w.Blocks[i].Forward(h, cond, T)
-		sp := w.SkipProj[i].Forward(g, T)
-		for k := range skip {
-			skip[k] += sp[k]
-		}
-		if i+1 < len(w.Blocks) {
-			ip := w.InProj[i].Forward(h, T)
-			for k := range ip {
-				ip[k] += g[k]
+		w.Blocks[i].forwardInto(gBuf, zBuf, curH, cond, T)
+		// Accumulate SkipProj[i](gBuf) directly into skip without allocating.
+		sp := w.SkipProj[i]
+		sb := sp.Bias
+		for t := 0; t < T; t++ {
+			sr := skip[t*hid : (t+1)*hid]
+			for j := 0; j < hid; j++ {
+				sr[j] += sb[j]
 			}
-			h = ip
+		}
+		sp.AddForward(skip, gBuf, T)
+		if i+1 < len(w.Blocks) {
+			nextH := hA
+			if i%2 == 1 {
+				nextH = hB
+			}
+			ip := w.InProj[i]
+			ib := ip.Bias
+			for t := 0; t < T; t++ {
+				copy(nextH[t*hid:(t+1)*hid], ib)
+			}
+			ip.AddForward(nextH, curH, T)
+			for k := 0; k < T*hid; k++ {
+				nextH[k] += gBuf[k]
+			}
+			curH = nextH
 		}
 	}
 	return skip
