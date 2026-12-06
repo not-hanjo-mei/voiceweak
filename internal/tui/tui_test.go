@@ -409,3 +409,21 @@ func TestSliderZoneMatchesActualColumn(t *testing.T) {
 		checkSlider("slider:2")
 	}
 }
+
+func TestPruneRecentTakesBudget(t *testing.T) {
+	mk := func(id, samples int) *synthTake {
+		return &synthTake{ID: id, PCM: make([]float32, samples)}
+	}
+	raw := []*synthTake{mk(4, 100), mk(3, 100), mk(2, 100), mk(1, 100)}
+	got := pruneRecentTakes(raw, maxRecentTakes, 1000)
+	if len(got) != 2 || got[0].ID != 4 || got[1].ID != 3 {
+		t.Fatalf("RAM pruning got %d takes (want [4 3])", len(got))
+	}
+	if raw[2] != nil || raw[3] != nil {
+		t.Fatalf("evicted tail slots must be nilled for GC")
+	}
+	huge := pruneRecentTakes([]*synthTake{mk(9, 1000), mk(8, 10)}, maxRecentTakes, 500)
+	if len(huge) != 1 || huge[0].ID != 9 {
+		t.Fatalf("newest oversized take must be retained, got %d", len(huge))
+	}
+}

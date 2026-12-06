@@ -102,6 +102,48 @@ var palettes = map[string]tuiPalette{
 	},
 }
 
+const (
+	maxRecentTakes      = 16
+	maxRecentTakesBytes = 128 << 20 // 128 MiB (~11.6 min at 48 kHz mono float32)
+)
+
+func takeMemBytes(tk *synthTake) int64 {
+	if tk == nil {
+		return 0
+	}
+	// audio.Sound aliases PCM samples without copying, so count PCM once.
+	return int64(len(tk.PCM))*4 + int64(len(tk.Peaks))*4 + int64(len(tk.Text))
+}
+
+// pruneRecentTakes enforces both count and total RAM budgets on recent takes
+// (ordered newest first), always keeping at least the newest entry and nil-ing
+// evicted tail slots so PCM buffers are immediately eligible for GC.
+func pruneRecentTakes(takes []*synthTake, maxCount int, maxBytes int64) []*synthTake {
+	if len(takes) == 0 {
+		return takes
+	}
+	if maxCount < 1 {
+		maxCount = 1
+	}
+	var total int64
+	keep := 0
+	for i, tk := range takes {
+		if i >= maxCount {
+			break
+		}
+		sz := takeMemBytes(tk)
+		if i > 0 && maxBytes > 0 && total+sz > maxBytes {
+			break
+		}
+		total += sz
+		keep = i + 1
+	}
+	for i := keep; i < len(takes); i++ {
+		takes[i] = nil
+	}
+	return takes[:keep]
+}
+
 type synthTake struct {
 	ID         int
 	Text       string
@@ -836,10 +878,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		tk := msg.take
-		m.takes = append([]*synthTake{tk}, m.takes...)
-		if len(m.takes) > 16 {
-			m.takes = m.takes[:16]
-		}
+		m.takes = pruneRecentTakes(append([]*synthTake{tk}, m.takes...), maxRecentTakes, maxRecentTakesBytes)
 		m.takeCursor = 0
 		m.statusErr = false
 		m.status = fmt.Sprintf(m.tr().ReadyFmt, tk.Duration.Seconds(), tk.Elapsed.Round(time.Millisecond))

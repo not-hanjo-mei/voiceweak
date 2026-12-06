@@ -48,6 +48,57 @@ type voiceItem struct {
 	SizeBytes  int64
 }
 
+const (
+	maxRecentTakesDesktop      = 20
+	maxRecentTakesBytesDesktop = 128 << 20 // 128 MiB (~11.6 min at 48 kHz mono float32)
+	maxRecentTakesMobile       = 10
+	maxRecentTakesBytesMobile  = 48 << 20 // 48 MiB (~4.4 min at 48 kHz mono float32)
+)
+
+func recentTakeLimits() (int, int64) {
+	if isMobileOS() {
+		return maxRecentTakesMobile, maxRecentTakesBytesMobile
+	}
+	return maxRecentTakesDesktop, maxRecentTakesBytesDesktop
+}
+
+func takeMemBytes(tk *synthTake) int64 {
+	if tk == nil {
+		return 0
+	}
+	// audio.Sound aliases PCM samples without copying, so count PCM once.
+	return int64(len(tk.PCM))*4 + int64(len(tk.Peaks))*4 + int64(len(tk.Text))
+}
+
+// pruneRecentTakes enforces both count and total RAM budgets on recent takes
+// (ordered newest first), always keeping at least the newest entry and nil-ing
+// evicted tail slots so PCM buffers are immediately eligible for GC.
+func pruneRecentTakes(takes []*synthTake, maxCount int, maxBytes int64) []*synthTake {
+	if len(takes) == 0 {
+		return takes
+	}
+	if maxCount < 1 {
+		maxCount = 1
+	}
+	var total int64
+	keep := 0
+	for i, tk := range takes {
+		if i >= maxCount {
+			break
+		}
+		sz := takeMemBytes(tk)
+		if i > 0 && maxBytes > 0 && total+sz > maxBytes {
+			break
+		}
+		total += sz
+		keep = i + 1
+	}
+	for i := keep; i < len(takes); i++ {
+		takes[i] = nil
+	}
+	return takes[:keep]
+}
+
 type synthTake struct {
 	ID         int
 	CreatedAt  time.Time
@@ -566,10 +617,8 @@ func (a *App) synthesizeAsync(autoPlay bool) {
 				Duration:   dur,
 				Elapsed:    elapsed,
 			}
-			a.takes = append([]*synthTake{tk}, a.takes...)
-			if len(a.takes) > 20 {
-				a.takes = a.takes[:20]
-			}
+			maxN, maxB := recentTakeLimits()
+			a.takes = pruneRecentTakes(append([]*synthTake{tk}, a.takes...), maxN, maxB)
 			a.synthesizing = false
 			a.statusIsError = false
 			a.statusText = fmt.Sprintf(a.tr().ReadyFmt, dur.Seconds(), elapsed.Round(time.Millisecond))

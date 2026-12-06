@@ -352,3 +352,29 @@ func TestMD3GUIMobileLayoutAndSnapshots(t *testing.T) {
 	}
 }
 
+func TestPruneRecentTakesBudget(t *testing.T) {
+	mk := func(id, samples int) *synthTake {
+		return &synthTake{ID: id, PCM: make([]float32, samples)}
+	}
+	// Each take holds 100 float32 samples (400 bytes); budget 1000 bytes keeps newest 2.
+	raw := []*synthTake{mk(4, 100), mk(3, 100), mk(2, 100), mk(1, 100)}
+	got := pruneRecentTakes(raw, 10, 1000)
+	if len(got) != 2 || got[0].ID != 4 || got[1].ID != 3 {
+		t.Fatalf("RAM pruning got %d takes (want [4 3])", len(got))
+	}
+	if raw[2] != nil || raw[3] != nil {
+		t.Fatalf("evicted tail slots must be nilled for GC")
+	}
+
+	// Count cap still applies when total bytes are within budget.
+	gotCount := pruneRecentTakes([]*synthTake{mk(3, 10), mk(2, 10), mk(1, 10)}, 2, 1<<20)
+	if len(gotCount) != 2 || gotCount[0].ID != 3 || gotCount[1].ID != 2 {
+		t.Fatalf("count pruning got %d takes (want [3 2])", len(gotCount))
+	}
+
+	// A single take exceeding maxBytes is still retained as the newest entry.
+	huge := pruneRecentTakes([]*synthTake{mk(9, 1000), mk(8, 10)}, 10, 500)
+	if len(huge) != 1 || huge[0].ID != 9 {
+		t.Fatalf("newest oversized take must be retained, got %d", len(huge))
+	}
+}
