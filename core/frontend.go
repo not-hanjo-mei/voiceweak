@@ -27,7 +27,8 @@ type svdsMatrix struct {
 }
 
 func loadSVDSMatrix(path string) (*svdsMatrix, error) {
-	b, err := os.ReadFile(path)
+	m := &svdsMatrix{}
+	b, err := readFileReadOnly(path, m)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +41,10 @@ func loadSVDSMatrix(path string) (*svdsMatrix, error) {
 	if len(b) != want {
 		return nil, fmt.Errorf("svds %s: size %d != %d (dim=%d rank=%d)", path, len(b), want, dim, rank)
 	}
-	return &svdsMatrix{dim: dim, rank: rank, raw: b}, nil
+	m.dim = dim
+	m.rank = rank
+	m.raw = b
+	return m, nil
 }
 
 // svdsCost matches engine 0xa0e07e..0xa0e28a verbatim:
@@ -76,7 +80,8 @@ type plainMatrix struct {
 }
 
 func loadPlainMatrix(path string) (*plainMatrix, error) {
-	b, err := os.ReadFile(path)
+	pm := &plainMatrix{}
+	b, err := readFileReadOnly(path, pm)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +94,10 @@ func loadPlainMatrix(path string) (*plainMatrix, error) {
 	if len(b) != want {
 		return nil, fmt.Errorf("matrix.bin %s: size %d != %d (lsize=%d rsize=%d)", path, len(b), want, lsize, rsize)
 	}
-	return &plainMatrix{lsize: lsize, rsize: rsize, raw: b}, nil
+	pm.lsize = lsize
+	pm.rsize = rsize
+	pm.raw = b
+	return pm, nil
 }
 
 // cost matches stock MeCab Connector::cost (matrix_[rcAttr + lsize_ * lcAttr]).
@@ -114,7 +122,8 @@ type dartsDic struct {
 }
 
 func loadDartsDic(path string) (*dartsDic, error) {
-	b, err := os.ReadFile(path)
+	d := &dartsDic{}
+	b, err := readFileReadOnly(path, d)
 	if err != nil {
 		return nil, err
 	}
@@ -135,13 +144,12 @@ func loadDartsDic(path string) (*dartsDic, error) {
 	if 72+dsize+tsize+fsize != len(b) {
 		return nil, fmt.Errorf("dic %s: bad section sizes", path)
 	}
-	return &dartsDic{
-		raw:     b,
-		daOff:   72,
-		daUnits: dsize / 8,
-		tokOff:  72 + dsize,
-		featOff: 72 + dsize + tsize,
-	}, nil
+	d.raw = b
+	d.daOff = 72
+	d.daUnits = dsize / 8
+	d.tokOff = 72 + dsize
+	d.featOff = 72 + dsize + tsize
+	return d, nil
 }
 
 func (d *dartsDic) base(i int) int32 {

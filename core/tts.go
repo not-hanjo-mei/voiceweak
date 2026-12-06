@@ -15,6 +15,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,8 +88,11 @@ func buildLoadedVoice(rf *rawVoiceFiles, fe *JapaneseFrontend) (*LoadedVoice, er
 	if err != nil {
 		return nil, fmt.Errorf("vocoder.dnni: %w", err)
 	}
-	spkID := rf.spkID
-	if len(rf.spkVec) == 128*4 {
+	return finalizeLoadedVoice(rf.name, rf.spkID, rf.spkVec, sb, pe, lm, im, a2, am, nhv, fe), nil
+}
+
+func finalizeLoadedVoice(name string, spkID int, spkVec []byte, sb *Stylebook, pe *PhoneEncoder, lm *LangModel, im *IntonationModel, a2 *Acc2IntModel, am *AcousticModel, nhv *NHV, fe *JapaneseFrontend) *LoadedVoice {
+	if len(spkVec) == 128*4 {
 		// speaker_unified_v2 (e.g. Kasane Teto): 4x32 float32 speaker embeddings
 		// in exact order [am.df, am.dt, im, acc2int] (verified 0.0 max_abs).
 		setCol0 := func(e *Modl4, off int) {
@@ -95,7 +100,7 @@ func buildLoadedVoice(rf *rawVoiceFiles, fe *JapaneseFrontend) (*LoadedVoice, er
 				return
 			}
 			for r := 0; r < 32; r++ {
-				e.Data[r*e.Vocab] = math.Float32frombits(binary.LittleEndian.Uint32(rf.spkVec[(off+r)*4:]))
+				e.Data[r*e.Vocab] = math.Float32frombits(binary.LittleEndian.Uint32(spkVec[(off+r)*4:]))
 			}
 		}
 		setCol0(am.DFSpkEmb, 0)
@@ -107,7 +112,7 @@ func buildLoadedVoice(rf *rawVoiceFiles, fe *JapaneseFrontend) (*LoadedVoice, er
 		spkID = 0
 	}
 	return &LoadedVoice{
-		Name:      rf.name,
+		Name:      name,
 		SpeakerID: spkID,
 		Styles:    sb,
 		PE:        pe,
@@ -117,7 +122,7 @@ func buildLoadedVoice(rf *rawVoiceFiles, fe *JapaneseFrontend) (*LoadedVoice, er
 		AM:        am,
 		Vocoder:   nhv,
 		Frontend:  fe,
-	}, nil
+	}
 }
 
 // LoadVoiceFromOVPK loads a complete voicebank directly from a plaintext .ovpk ZIP.
@@ -155,31 +160,76 @@ func LoadVoiceFromOVPK(ovpkPath, dicDir, userDic string) (*LoadedVoice, error) {
 	if !ok {
 		return nil, fmt.Errorf("ovpk %s: missing lm component", ovpkPath)
 	}
-	rf := &rawVoiceFiles{name: vj.Name, spkID: spkID, spkVec: spkVec, stylebook: sbRaw}
-	if rf.pe, err = vb.readZip(netDir + "pe.dnni"); err != nil {
+	sb, err := ParseStylebook(sbRaw)
+	if err != nil {
+		return nil, fmt.Errorf("stylebook: %w", err)
+	}
+	sbRaw = nil
+	peRaw, err := vb.readZip(netDir + "pe.dnni")
+	if err != nil {
 		return nil, err
 	}
-	if rf.im, err = vb.readZip(netDir + "im.dnni"); err != nil {
+	pe, err := ParsePhoneEncoder(peRaw)
+	peRaw = nil
+	if err != nil {
+		return nil, fmt.Errorf("pe.dnni: %w", err)
+	}
+	lmRaw, err := vb.readZip(lmDir + "/lm.dnni")
+	if err != nil {
 		return nil, err
 	}
-	if rf.acc2int, err = vb.readZip(netDir + "acc2int.dnni"); err != nil {
-		return nil, err
-	}
-	if rf.am, err = vb.readZip(netDir + "am.dnni"); err != nil {
-		return nil, err
-	}
-	if rf.vocoder, err = vb.readZip(voDir + "/vocoder.dnni"); err != nil {
-		return nil, err
-	}
-	if rf.lm, err = vb.readZip(lmDir + "/lm.dnni"); err != nil {
-		return nil, err
+	lm, err := ParseLangModel(lmRaw)
+	lmRaw = nil
+	if err != nil {
+		return nil, fmt.Errorf("lm.dnni: %w", err)
 	}
 	if ceDir, ok := componentDir("charembeds", vj); ok {
-		rf.ceDesc, _ = vb.readZip(ceDir + "/desc")
-		rf.ceKey, _ = vb.readZip(ceDir + "/key")
-		rf.ceData, _ = vb.readZip(ceDir + "/data")
+		ceDesc, _ := vb.readZip(ceDir + "/desc")
+		ceKey, _ := vb.readZip(ceDir + "/key")
+		ceData, _ := vb.readZip(ceDir + "/data")
+		if len(ceKey) > 0 && len(ceData) > 0 {
+			if ce, cerr := ParseCharEmbedCache(ceDesc, ceKey, ceData); cerr == nil {
+				lm.AttachCache(ce)
+			}
+		}
 	}
-	return buildLoadedVoice(rf, fe)
+	imRaw, err := vb.readZip(netDir + "im.dnni")
+	if err != nil {
+		return nil, err
+	}
+	im, err := ParseIntonationModel(imRaw)
+	imRaw = nil
+	if err != nil {
+		return nil, fmt.Errorf("im.dnni: %w", err)
+	}
+	a2Raw, err := vb.readZip(netDir + "acc2int.dnni")
+	if err != nil {
+		return nil, err
+	}
+	a2, err := ParseAcc2IntModel(a2Raw)
+	a2Raw = nil
+	if err != nil {
+		return nil, fmt.Errorf("acc2int.dnni: %w", err)
+	}
+	amRaw, err := vb.readZip(netDir + "am.dnni")
+	if err != nil {
+		return nil, err
+	}
+	am, err := ParseAcousticModel(amRaw)
+	amRaw = nil
+	if err != nil {
+		return nil, fmt.Errorf("am.dnni: %w", err)
+	}
+	voRaw, err := vb.readZip(voDir + "/vocoder.dnni")
+	if err != nil {
+		return nil, err
+	}
+	nhv, err := ParseNHV(voRaw)
+	voRaw = nil
+	if err != nil {
+		return nil, fmt.Errorf("vocoder.dnni: %w", err)
+	}
+	return finalizeLoadedVoice(vj.Name, spkID, spkVec, sb, pe, lm, im, a2, am, nhv, fe), nil
 }
 
 // readVoiceweakZeroKeyPack reads back a .sylapack file written by voiceweak
@@ -563,7 +613,18 @@ func LoadVoiceWithOptions(opts SynthOptions, narrator string) (*LoadedVoice, err
 		voiceCacheMu.Unlock()
 		return v, nil
 	}
+	// On mobile keep at most one loaded voicebank in RAM (~100-200 MB each) so
+	// switching voices doesn't trigger Android's low-memory killer.
+	evicted := false
+	if (runtime.GOOS == "android" || runtime.GOOS == "ios") && len(voiceCache) > 0 {
+		clear(voiceCache)
+		evicted = true
+	}
 	voiceCacheMu.Unlock()
+	if evicted {
+		runtime.GC()
+		debug.FreeOSMemory()
+	}
 
 	var lv *LoadedVoice
 	var err error

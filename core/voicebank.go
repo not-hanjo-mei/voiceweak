@@ -89,6 +89,13 @@ func (v *Voicebank) readZip(name string) ([]byte, error) {
 				return nil, err
 			}
 			defer rc.Close()
+			if f.UncompressedSize64 > 0 && f.UncompressedSize64 <= 1<<30 {
+				buf := make([]byte, f.UncompressedSize64)
+				if _, err := io.ReadFull(rc, buf); err != nil {
+					return nil, err
+				}
+				return buf, nil
+			}
 			return io.ReadAll(rc)
 		}
 	}
