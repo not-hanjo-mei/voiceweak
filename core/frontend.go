@@ -334,6 +334,14 @@ var (
 	feCache   = map[string]*JapaneseFrontend{}
 )
 
+// ClearFrontendCache drops cached MeCab frontend instances (e.g. after removing
+// or replacing the dictionary on disk).
+func ClearFrontendCache() {
+	feCacheMu.Lock()
+	clear(feCache)
+	feCacheMu.Unlock()
+}
+
 // LoadJapaneseFrontend loads a MeCab dictionary directory supporting both
 // mecab_minimal (matrix.bin.400.usi/.vhti) and standard open-source UniDic /
 // unidic-lite / IPADIC (matrix.bin), plus optional binary user dic_ja.dic.
@@ -435,6 +443,9 @@ func LocateDicDirWithConfig(explicitDic, storageDir string) (dicDir, userDic str
 		cands = append(cands, expandHome(env))
 	}
 	cands = append(cands, filepath.Join(dataDir, "dic"))
+	if res := strings.TrimSpace(os.Getenv("MYGO_RESOURCES")); res != "" {
+		cands = append(cands, filepath.Join(res, "dic"))
+	}
 	if exe, err := os.Executable(); err == nil {
 		ed := filepath.Dir(exe)
 		cands = append(cands, filepath.Join(ed, "dic"))

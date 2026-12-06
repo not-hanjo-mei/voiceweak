@@ -5,6 +5,7 @@ package syllafmt
 // without requiring a legacy external directory layout.
 
 import (
+	"archive/zip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -311,6 +312,9 @@ func InstallOVPKFile(ovpkPath, voicesDir string) (name, dstPath string, err erro
 func InstallDicFiles(srcDir, dstDir string) ([]string, error) {
 	srcDir = expandHome(srcDir)
 	dstDir = expandHome(dstDir)
+	if fi, err := os.Stat(srcDir); err == nil && !fi.IsDir() && strings.HasSuffix(strings.ToLower(srcDir), ".zip") {
+		return InstallDicZip(srcDir, dstDir)
+	}
 	// Allow passing a root dir containing a dic/ subdirectory.
 	if !pathExists(filepath.Join(srcDir, "sys.dic")) && pathExists(filepath.Join(srcDir, "dic", "sys.dic")) {
 		srcDir = filepath.Join(srcDir, "dic")
@@ -365,18 +369,230 @@ func InstallDicFiles(srcDir, dstDir string) ([]string, error) {
 	return copied, nil
 }
 
-func copyFileAtomic(src, dst string) error {
-	in, err := os.Open(src)
+var knownDicFiles = map[string]bool{
+	"sys.dic":              true,
+	"unk.dic":              true,
+	"char.bin":             true,
+	"matrix.bin.400.usi":   true,
+	"matrix.bin.400.vhti":  true,
+	"matrix.bin":           true,
+	"dicrc":                true,
+	"dic_ja.dic":           true,
+	"lang_en.txt":          true,
+}
+
+func missingDicRequirements(dir string) []string {
+	var missing []string
+	for _, f := range []string{"sys.dic", "unk.dic", "char.bin"} {
+		if !pathExists(filepath.Join(dir, f)) {
+			missing = append(missing, f)
+		}
+	}
+	hasSVDS := pathExists(filepath.Join(dir, "matrix.bin.400.usi")) &&
+		pathExists(filepath.Join(dir, "matrix.bin.400.vhti"))
+	if !hasSVDS && !pathExists(filepath.Join(dir, "matrix.bin")) {
+		missing = append(missing, "matrix.bin(.400.usi/.vhti)")
+	}
+	return missing
+}
+
+// InstallDicZip extracts MeCab UniDic files from a .zip archive into dstDir.
+// Recognized dictionary files may sit at the zip root or inside a subdirectory
+// (such as dic/).
+func InstallDicZip(zipPath, dstDir string) ([]string, error) {
+	zipPath = expandHome(zipPath)
+	dstDir = expandHome(dstDir)
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return nil, fmt.Errorf("open zip: %w", err)
+	}
+	defer zr.Close()
+
+	// Pick each known dictionary file by basename, preferring shallower paths.
+	picked := map[string]*zip.File{}
+	pickedDepth := map[string]int{}
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		clean := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "/")
+		if strings.HasPrefix(clean, "__MACOSX/") || strings.Contains(clean, "/__MACOSX/") {
+			continue
+		}
+		base := filepath.Base(clean)
+		if !knownDicFiles[base] {
+			continue
+		}
+		depth := strings.Count(clean, "/")
+		if prev, ok := pickedDepth[base]; !ok || depth < prev {
+			picked[base] = f
+			pickedDepth[base] = depth
+		}
+	}
+	for _, req := range []string{"sys.dic", "unk.dic", "char.bin"} {
+		if picked[req] == nil {
+			return nil, fmt.Errorf("missing required dictionary file %s in %s", req, filepath.Base(zipPath))
+		}
+	}
+	hasSVDS := picked["matrix.bin.400.usi"] != nil && picked["matrix.bin.400.vhti"] != nil
+	if !hasSVDS && picked["matrix.bin"] == nil {
+		return nil, fmt.Errorf("missing connection matrix in %s (need matrix.bin.400.usi/.vhti or matrix.bin)", filepath.Base(zipPath))
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(picked))
+	for nm := range picked {
+		names = append(names, nm)
+	}
+	sort.Strings(names)
+	const maxDicFileBytes = 1 << 30 // 1 GiB per file guard
+	for _, nm := range names {
+		rc, err := picked[nm].Open()
+		if err != nil {
+			return nil, fmt.Errorf("read %s from zip: %w", nm, err)
+		}
+		err = writeReaderAtomic(io.LimitReader(rc, maxDicFileBytes), filepath.Join(dstDir, nm))
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return names, nil
+}
+
+// InstallDicFromFiles installs MeCab UniDic files from a user-selected list of
+// file paths (such as mobile multi-file pickers). If a single .zip archive is
+// passed, InstallDicZip is used. Recognized files are copied atomically into
+// dstDir so partial picks can be completed incrementally; an error is returned
+// if required files are still missing afterwards.
+func InstallDicFromFiles(paths []string, dstDir string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("no files selected")
+	}
+	dstDir = expandHome(dstDir)
+	for _, p := range paths {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(p)), ".zip") {
+			return InstallDicZip(p, dstDir)
+		}
+	}
+	var srcs []string
+	for _, p := range paths {
+		p = expandHome(p)
+		if knownDicFiles[filepath.Base(p)] {
+			srcs = append(srcs, p)
+		}
+	}
+	if len(srcs) == 0 {
+		return nil, fmt.Errorf("no recognized dictionary files (pick a .zip or sys.dic, unk.dic, char.bin, matrix.bin*)")
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return nil, err
+	}
+	var copied []string
+	for _, p := range srcs {
+		base := filepath.Base(p)
+		if err := copyFileAtomic(p, filepath.Join(dstDir, base)); err != nil {
+			return nil, err
+		}
+		copied = append(copied, base)
+	}
+	sort.Strings(copied)
+	if missing := missingDicRequirements(dstDir); len(missing) > 0 {
+		return copied, fmt.Errorf("copied %d file(s), still missing: %s", len(copied), strings.Join(missing, ", "))
+	}
+	return copied, nil
+}
+
+// IsManagedOVPK reports whether path is an existing .ovpk regular file residing
+// strictly inside voicesDir (refusing path traversal or external directories).
+func IsManagedOVPK(path, voicesDir string) bool {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(voicesDir) == "" {
+		return false
+	}
+	if !strings.HasSuffix(strings.ToLower(path), ".ovpk") {
+		return false
+	}
+	absFile, err := filepath.Abs(expandHome(path))
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(expandHome(voicesDir))
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absFile)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	fi, err := os.Lstat(absFile)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// RemoveOVPKFile deletes an installed .ovpk inside voicesDir and clears the
+// in-memory voice cache. Returns an error if path is outside voicesDir.
+func RemoveOVPKFile(path, voicesDir string) error {
+	if !IsManagedOVPK(path, voicesDir) {
+		return fmt.Errorf("refusing to delete %q outside voices_dir %q", path, voicesDir)
+	}
+	absFile, err := filepath.Abs(expandHome(path))
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	if err := os.Remove(absFile); err != nil {
+		return err
+	}
+	ClearVoiceCache()
+	return nil
+}
+
+// DicDirStats counts recognized MeCab dictionary files (including partial
+// imports) inside dicDir and sums their total size in bytes.
+func DicDirStats(dicDir string) (count int, totalBytes int64) {
+	dir := expandHome(strings.TrimSpace(dicDir))
+	if dir == "" {
+		return 0, 0
+	}
+	for name := range knownDicFiles {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil && !fi.IsDir() {
+			count++
+			totalBytes += fi.Size()
+		}
+	}
+	return count, totalBytes
+}
+
+// RemoveDicFiles removes only recognized MeCab dictionary files (and leftover
+// .tmp staging files for them) from dicDir, removes dicDir if now empty, and
+// clears both frontend and voice caches.
+func RemoveDicFiles(dicDir string) (int, error) {
+	dir := expandHome(strings.TrimSpace(dicDir))
+	if dir == "" {
+		return 0, fmt.Errorf("empty dictionary directory")
+	}
+	removed := 0
+	for name := range knownDicFiles {
+		p := filepath.Join(dir, name)
+		if err := os.Remove(p); err == nil {
+			removed++
+		} else if !os.IsNotExist(err) {
+			return removed, err
+		}
+		_ = os.Remove(p + ".tmp")
+	}
+	_ = os.Remove(dir) // only succeeds if empty
+	ClearVoiceCache()
+	ClearFrontendCache()
+	return removed, nil
+}
+
+func writeReaderAtomic(r io.Reader, dst string) error {
 	tmp := dst + ".tmp"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.Copy(out, r); err != nil {
 		out.Close()
 		os.Remove(tmp)
 		return err
@@ -386,6 +602,15 @@ func copyFileAtomic(src, dst string) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+func copyFileAtomic(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	return writeReaderAtomic(in, dst)
 }
 
 // VoicebankInfo summarizes one discovered voicebank without loading NN weights.
@@ -499,6 +724,9 @@ func ListVoicebanksWithDic(voicesDir, storageDir, dicDir string) []VoicebankInfo
 	}
 	if env := strings.TrimSpace(os.Getenv("VOICEWEAK_VOICES")); env != "" {
 		ovpkDirs = append(ovpkDirs, expandHome(env))
+	}
+	if res := strings.TrimSpace(os.Getenv("MYGO_RESOURCES")); res != "" {
+		ovpkDirs = append(ovpkDirs, filepath.Join(res, "voices"), res)
 	}
 	if exe, err := os.Executable(); err == nil {
 		ed := filepath.Dir(exe)

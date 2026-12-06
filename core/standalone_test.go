@@ -1,6 +1,7 @@
 package syllafmt
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -328,6 +329,118 @@ func TestInstallOVPKAndOpenAIServer(t *testing.T) {
 		t.Fatalf("unexpected FLAC response body len=%d", body.Len())
 	}
 	t.Logf("OpenAI API /v1/audio/speech flac ok: %d bytes, voice=%s", body.Len(), resp.Header.Get("X-Voiceweak-Voice"))
+}
+
+func TestInstallDicZipAndFromFiles(t *testing.T) {
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "unidic.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	entries := map[string]string{
+		"__MACOSX/._sys.dic":         "junk",
+		"dic/sys.dic":                "SYS",
+		"dic/unk.dic":                "UNK",
+		"dic/char.bin":               "CHAR",
+		"dic/matrix.bin.400.usi":     "USI",
+		"dic/matrix.bin.400.vhti":    "VHTI",
+		"dic/dicrc":                  "DICRC",
+		"dic/ignored_readme.txt":     "ignore",
+	}
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dstZip := filepath.Join(tmp, "out_zip")
+	copied, err := InstallDicFiles(zipPath, dstZip)
+	if err != nil {
+		t.Fatalf("InstallDicFiles(zip): %v", err)
+	}
+	if len(copied) != 6 {
+		t.Fatalf("copied=%v, want 6 files", copied)
+	}
+	if !isValidDicDir(dstZip) {
+		t.Fatalf("extracted zip dir is not valid dic dir")
+	}
+	if pathExists(filepath.Join(dstZip, "ignored_readme.txt")) {
+		t.Fatalf("unexpected non-dic file extracted")
+	}
+
+	// Incremental multi-file import (simulates mobile document picker).
+	srcDir := filepath.Join(tmp, "picked")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, nm := range []string{"sys.dic", "unk.dic", "char.bin", "matrix.bin"} {
+		if err := os.WriteFile(filepath.Join(srcDir, nm), []byte(nm), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dstMulti := filepath.Join(tmp, "out_multi")
+	part, err := InstallDicFromFiles([]string{
+		filepath.Join(srcDir, "sys.dic"),
+		filepath.Join(srcDir, "unk.dic"),
+	}, dstMulti)
+	if err == nil || len(part) != 2 {
+		t.Fatalf("expected partial error with 2 copied, got copied=%v err=%v", part, err)
+	}
+	part2, err := InstallDicFromFiles([]string{
+		filepath.Join(srcDir, "char.bin"),
+		filepath.Join(srcDir, "matrix.bin"),
+	}, dstMulti)
+	if err != nil || len(part2) != 2 {
+		t.Fatalf("expected second pick to complete dict, got copied=%v err=%v", part2, err)
+	}
+	if !isValidDicDir(dstMulti) {
+		t.Fatalf("multi-file dst is not valid dic dir")
+	}
+	cnt, sz := DicDirStats(dstMulti)
+	if cnt != 4 || sz == 0 {
+		t.Fatalf("DicDirStats=%d/%d, want 4/>0", cnt, sz)
+	}
+	// Unrelated file inside dstMulti must NOT be removed by RemoveDicFiles.
+	keep := filepath.Join(dstMulti, "keep.txt")
+	if err := os.WriteFile(keep, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := RemoveDicFiles(dstMulti)
+	if err != nil || removed != 4 {
+		t.Fatalf("RemoveDicFiles=%d err=%v, want 4 nil", removed, err)
+	}
+	if !pathExists(keep) || isValidDicDir(dstMulti) {
+		t.Fatalf("RemoveDicFiles either removed keep.txt or left dic valid")
+	}
+
+	// Safe OVPK removal refuses paths outside voicesDir.
+	voicesDir := filepath.Join(tmp, "voices")
+	outside := filepath.Join(tmp, "external.ovpk")
+	inside := filepath.Join(voicesDir, "demo.ovpk")
+	_ = os.MkdirAll(voicesDir, 0o755)
+	_ = os.WriteFile(outside, []byte("x"), 0o644)
+	_ = os.WriteFile(inside, []byte("y"), 0o644)
+	if IsManagedOVPK(outside, voicesDir) {
+		t.Fatalf("outside .ovpk should not be managed")
+	}
+	if err := RemoveOVPKFile(outside, voicesDir); err == nil || !pathExists(outside) {
+		t.Fatalf("expected RemoveOVPKFile to refuse outside path, err=%v", err)
+	}
+	if err := RemoveOVPKFile(inside, voicesDir); err != nil || pathExists(inside) {
+		t.Fatalf("RemoveOVPKFile(inside) failed: err=%v", err)
+	}
 }
 
 func TestRegisterAudioEncoderHook(t *testing.T) {

@@ -390,6 +390,9 @@ func findOVPK(voicesDir, storageDir, targetName string) string {
 		dirs = append(dirs, expandHome(env))
 	}
 	dirs = append(dirs, filepath.Join(dataDir, "voices"))
+	if res := strings.TrimSpace(os.Getenv("MYGO_RESOURCES")); res != "" {
+		dirs = append(dirs, filepath.Join(res, "voices"), res)
+	}
 	if exe, err := os.Executable(); err == nil {
 		ed := filepath.Dir(exe)
 		dirs = append(dirs, filepath.Join(ed, "voices"), ed)
@@ -560,6 +563,15 @@ var (
 	userDictCacheMu sync.Mutex
 	userDictCache   = map[string]cachedUserDict{}
 )
+
+// ClearVoiceCache drops all cached LoadedVoice instances and closes their
+// underlying file handles where applicable (e.g. after deleting a voicebank or
+// dictionary).
+func ClearVoiceCache() {
+	voiceCacheMu.Lock()
+	clear(voiceCache)
+	voiceCacheMu.Unlock()
+}
 
 type cachedUserDict struct {
 	modUnix int64
