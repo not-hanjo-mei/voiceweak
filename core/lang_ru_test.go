@@ -76,7 +76,7 @@ func TestRussianMixedSentenceEndToEnd(t *testing.T) {
 	if !opts.RussianKatakana {
 		t.Fatal("DefaultSynthOptions should enable RussianKatakana by default")
 	}
-	lv, err := LoadVoiceWithOptions(opts, "Kasane Teto")
+	lv, err := LoadVoiceWithOptions(opts, "重音テト")
 	if err != nil {
 		t.Fatalf("LoadVoice: %v", err)
 	}

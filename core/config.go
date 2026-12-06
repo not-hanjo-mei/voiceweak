@@ -277,8 +277,8 @@ const StarterUserDictContent = `# voiceweak custom user dictionary (UTF-8 CSV)
 #      (e.g. {重音|カサネ}, {重音|chong yin}, {重音|zhong4yin1}).
 #
 # Examples:
-重音テト,カサネテト,LHHHH,名詞
-# 重音Teto,py:chong yin te tuo,0,名詞
+# myterm,マイターム,0,名詞
+# 银行,py:yin hang,0,名詞
 voiceweak,ボイスウィーク,4,名詞
 `
 
@@ -627,6 +627,85 @@ type VoicebankInfo struct {
 	Languages []string `json:"languages,omitempty"`
 }
 
+// parseEntranceSpeakerSlug extracts a human-readable ASCII speaker alias from
+// an .ovpk pack_names.entrance path such as:
+//
+//	"20230217.dds.f32/Speaker/028-jashinchan/v103" -> "Jashinchan"
+//	"20240712.dds.float/Speaker/050-teto/v100"     -> "Teto"
+//	"prefix/Speaker/012-sample_voice/v100"         -> "Sample Voice"
+//
+// Returns "" when no ASCII speaker slug is present.
+func parseEntranceSpeakerSlug(entrance string) string {
+	parts := strings.Split(strings.TrimSpace(entrance), "/")
+	raw := ""
+	for i := 0; i+1 < len(parts); i++ {
+		if strings.EqualFold(parts[i], "speaker") {
+			raw = strings.TrimSpace(parts[i+1])
+			break
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	// Strip leading numeric speaker ID prefix (e.g. "028-").
+	j := 0
+	for j < len(raw) && raw[j] >= '0' && raw[j] <= '9' {
+		j++
+	}
+	if j > 0 && j < len(raw) && (raw[j] == '-' || raw[j] == '_') {
+		raw = raw[j+1:]
+	}
+	if raw == "" {
+		return ""
+	}
+	hasLetter := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			hasLetter = true
+		} else if !((c >= '0' && c <= '9') || c == '-' || c == '_' || c == ' ') {
+			return ""
+		}
+	}
+	if !hasLetter {
+		return ""
+	}
+	words := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '-' || r == '_' || r == ' '
+	})
+	for i, w := range words {
+		if w == "" {
+			continue
+		}
+		if w[0] >= 'a' && w[0] <= 'z' {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func mergeAliases(primary, secondary []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(list []string) {
+		for _, a := range list {
+			a = strings.TrimSpace(a)
+			if a == "" {
+				continue
+			}
+			k := foldAliasKey(a)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, a)
+		}
+	}
+	add(primary)
+	add(secondary)
+	return out
+}
+
 func inspectOVPKInfo(path string) (VoicebankInfo, error) {
 	vb, err := OpenVoicebank(path)
 	if err != nil {
@@ -641,6 +720,9 @@ func inspectOVPKInfo(path string) (VoicebankInfo, error) {
 	}
 	if info.Name == "" {
 		info.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	}
+	if slug := parseEntranceSpeakerSlug(vb.JSON.PackNames.Entrance); slug != "" && foldAliasKey(slug) != foldAliasKey(info.Name) {
+		info.Aliases = []string{slug}
 	}
 	// Extract emotion keys from embedded pub/rc/idc.json (fast) or stylebook.dnni.
 	if idcB64 := vb.JSON.Entrance.Files["pub/rc/idc.json"]; idcB64 != "" {
@@ -688,35 +770,9 @@ func ListVoicebanks(voicesDir, storageDir string) []VoicebankInfo {
 }
 
 // ListVoicebanksWithDic is like ListVoicebanks and also loads optional English
-// aliases from <dicDir>/lang_en.txt.
+// aliases from <dicDir>/lang_en.txt (no voicebank names are hardcoded).
 func ListVoicebanksWithDic(voicesDir, storageDir, dicDir string) []VoicebankInfo {
-	aliases := loadLangAliases(storageDir, dicDir)
-	// Build reverse alias map: Japanese name -> pretty English aliases.
-	revAlias := map[string][]string{}
-	pretty := map[string]string{
-		"jashinchan":  "Jashinchan",
-		"kasane teto": "Kasane Teto",
-		"super frimo": "Super Frimo",
-	}
-	for k, v := range aliases {
-		if k == "jashin-chan" || k == "kasaneteto" || k == "teto" {
-			continue
-		}
-		disp := k
-		if p, ok := pretty[k]; ok {
-			disp = p
-		}
-		dup := false
-		for _, ex := range revAlias[v] {
-			if strings.EqualFold(ex, disp) {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			revAlias[v] = append(revAlias[v], disp)
-		}
-	}
+	_, revAlias := loadLangDisplayAliases(storageDir, dicDir)
 	for k := range revAlias {
 		sort.Strings(revAlias[k])
 	}
@@ -758,7 +814,7 @@ func ListVoicebanksWithDic(voicesDir, storageDir, dicDir string) []VoicebankInfo
 				continue
 			}
 			if _, exists := byName[info.Name]; !exists {
-				info.Aliases = revAlias[info.Name]
+				info.Aliases = mergeAliases(revAlias[info.Name], info.Aliases)
 				byName[info.Name] = info
 			}
 		}

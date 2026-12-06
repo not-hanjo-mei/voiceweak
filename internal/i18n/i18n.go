@@ -379,16 +379,19 @@ func Get(pref Lang) *Catalog {
 }
 
 // EmotionName returns a localized human-readable label for a voicebank emotion key.
+// Prefixed voicebank keys (e.g. "<voice>-sweet", "<voice>-low-key") strip the
+// segment before the first '-' generically when the suffix is a known emotion.
 func (c *Catalog) EmotionName(key string) string {
 	low := strings.ToLower(strings.TrimSpace(key))
 	if v, ok := c.emotionMap[low]; ok {
 		return v
 	}
-	trimmed := strings.TrimPrefix(low, "teto-")
-	if v, ok := c.emotionMap[trimmed]; ok {
-		return v
+	if dash := strings.IndexByte(low, '-'); dash > 0 {
+		if v, ok := c.emotionMap[low[dash+1:]]; ok {
+			return v
+		}
 	}
-	s := strings.ReplaceAll(trimmed, "-", " ")
+	s := strings.ReplaceAll(low, "-", " ")
 	if s == "" {
 		return key
 	}

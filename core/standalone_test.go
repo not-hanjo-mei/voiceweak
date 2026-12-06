@@ -268,9 +268,9 @@ func TestInstallOVPKAndOpenAIServer(t *testing.T) {
 	}
 
 	cfg := &Config{
-		VoicesDir:        voicesDir,
-		DicDir:           dicDir,
-		DefaultNarrator:  "Jashinchan",
+		VoicesDir:       voicesDir,
+		DicDir:          dicDir,
+		DefaultNarrator: "邪神ちゃん",
 		DefaultSpeed:    100,
 		EnglishKatakana: boolPtr(true),
 	}
@@ -517,6 +517,65 @@ func TestWriteMP3Mono16RoundTrip(t *testing.T) {
 		rms := math.Sqrt(sumSq / float64(n-4000))
 		if rms < 0.28 || rms > 0.42 {
 			t.Fatalf("decoded MP3 440Hz sine RMS=%.4f (expected ~0.353)", rms)
+		}
+	}
+}
+
+func TestLoadLangDisplayAliasesDynamic(t *testing.T) {
+	// Without lang_en.txt, no hardcoded voicebank aliases are returned.
+	emptyDir := t.TempDir()
+	lookup, rev := loadLangDisplayAliases("", emptyDir)
+	if len(lookup) != 0 || len(rev) != 0 {
+		t.Fatalf("expected empty aliases without lang_en.txt, got lookup=%v rev=%v", lookup, rev)
+	}
+
+	// Synthetic lang_en.txt maps arbitrary voicebank names preserving display case
+	// and folding spaces/hyphens for flexible query lookup.
+	langFile := filepath.Join(emptyDir, "lang_en.txt")
+	content := "\"テスト話者\"=\"Sample Speaker\"\n\"sn_テスト話者\"=\"Sample Speaker\"\n\"別話者\"=\"Alt-Voice\"\n"
+	if err := os.WriteFile(langFile, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lookup, rev = loadLangDisplayAliases("", emptyDir)
+	for _, q := range []string{"Sample Speaker", "sample speaker", "samplespeaker", "sample-speaker"} {
+		if got := normalizeNarratorQuery(q, lookup); got != "テスト話者" {
+			t.Errorf("normalizeNarratorQuery(%q) = %q, want テスト話者", q, got)
+		}
+	}
+	if got := normalizeNarratorQuery("altvoice", lookup); got != "別話者" {
+		t.Errorf("normalizeNarratorQuery(altvoice) = %q, want 別話者", got)
+	}
+	if got := rev["テスト話者"]; len(got) != 1 || got[0] != "Sample Speaker" {
+		t.Errorf("rev[テスト話者] = %v, want [Sample Speaker]", got)
+	}
+
+	// Generic extraction of ASCII speaker slug from .ovpk pack_names.entrance.
+	slugCases := map[string]string{
+		"20230217.dds.f32/Speaker/028-jashinchan/v103": "Jashinchan",
+		"20240712.dds.float/Speaker/050-teto/v100":     "Teto",
+		"prefix/Speaker/012-sample_voice/v100":         "Sample Voice",
+		"prefix/speaker/demo-speaker/v1":               "Demo Speaker",
+		"prefix/Speaker/099/v100":                      "",
+		"prefix/tts/MultiSpeaker":                      "",
+		"":                                             "",
+	}
+	for in, want := range slugCases {
+		if got := parseEntranceSpeakerSlug(in); got != want {
+			t.Errorf("parseEntranceSpeakerSlug(%q) = %q, want %q", in, got, want)
+		}
+	}
+	merged := mergeAliases([]string{"Sample Full"}, []string{"sample-full", "Short"})
+	if len(merged) != 2 || merged[0] != "Sample Full" || merged[1] != "Short" {
+		t.Errorf("mergeAliases = %v, want [Sample Full Short]", merged)
+	}
+	if _, err := os.Stat("../邪神ちゃん.ovpk"); err == nil {
+		if got := findOVPK("..", "", "jashinchan"); !strings.HasSuffix(got, "邪神ちゃん.ovpk") {
+			t.Errorf("findOVPK by entrance slug 'jashinchan' = %q", got)
+		}
+	}
+	if _, err := os.Stat("../重音テト.ovpk"); err == nil {
+		if got := findOVPK("..", "", "teto"); !strings.HasSuffix(got, "重音テト.ovpk") {
+			t.Errorf("findOVPK by entrance slug 'teto' = %q", got)
 		}
 	}
 }

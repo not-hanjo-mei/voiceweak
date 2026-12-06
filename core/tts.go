@@ -320,21 +320,28 @@ func readVoiceweakZeroKeyPack(path string) (map[string][]byte, []string, error) 
 	return entries, tableA, nil
 }
 
-// Built-in English <-> Japanese narrator aliases (augmented by lang_en.txt when found).
-var defaultNarratorAliases = map[string]string{
-	"jashinchan":  "邪神ちゃん",
-	"jashin-chan": "邪神ちゃん",
-	"kasane teto": "重音テト",
-	"kasaneteto":  "重音テト",
-	"teto":        "重音テト",
-	"super frimo": "スーパーフリモ",
+// foldAliasKey lowercases s and removes ASCII spaces, hyphens, and underscores
+// so alias queries like "kasaneteto" or "kasane-teto" match "Kasane Teto"
+// dynamically without hardcoding per-voicebank alias tables.
+func foldAliasKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if r == ' ' || r == '-' || r == '_' || r == '\t' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
-func loadLangAliases(storageDir, dicDir string) map[string]string {
-	out := make(map[string]string, len(defaultNarratorAliases))
-	for k, v := range defaultNarratorAliases {
-		out[k] = v
-	}
+// loadLangDisplayAliases loads optional narrator display aliases strictly from
+// <dicDir>/lang_en.txt or <storageDir>/../resources/lang_en.txt. It returns:
+//   - lookup: normalized alias -> canonical narrator name
+//   - revDisplay: canonical narrator name -> original-cased display aliases
+func loadLangDisplayAliases(storageDir, dicDir string) (map[string]string, map[string][]string) {
+	lookup := map[string]string{}
+	revDisplay := map[string][]string{}
 	var cands []string
 	if dicDir != "" {
 		cands = append(cands, filepath.Join(expandHome(dicDir), "lang_en.txt"))
@@ -356,17 +363,47 @@ func loadLangAliases(storageDir, dicDir string) map[string]string {
 			lhs := strings.Trim(strings.TrimSpace(line[:eq]), "\"")
 			rhs := strings.Trim(strings.TrimSpace(line[eq+1:]), "\"")
 			lhs = strings.TrimPrefix(lhs, "sn_")
-			if lhs != "" && rhs != "" {
-				out[strings.ToLower(rhs)] = lhs
+			if lhs == "" || rhs == "" {
+				continue
+			}
+			low := strings.ToLower(rhs)
+			if _, exists := lookup[low]; !exists {
+				lookup[low] = lhs
+			}
+			if folded := foldAliasKey(rhs); folded != "" && folded != low {
+				if _, exists := lookup[folded]; !exists {
+					lookup[folded] = lhs
+				}
+			}
+			dup := false
+			for _, ex := range revDisplay[lhs] {
+				if strings.EqualFold(ex, rhs) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				revDisplay[lhs] = append(revDisplay[lhs], rhs)
 			}
 		}
 	}
-	return out
+	return lookup, revDisplay
+}
+
+func loadLangAliases(storageDir, dicDir string) map[string]string {
+	lookup, _ := loadLangDisplayAliases(storageDir, dicDir)
+	return lookup
 }
 
 func normalizeNarratorQuery(query string, aliases map[string]string) string {
 	q := strings.TrimSpace(query)
+	if q == "" {
+		return ""
+	}
 	if mapped, ok := aliases[strings.ToLower(q)]; ok {
+		return mapped
+	}
+	if mapped, ok := aliases[foldAliasKey(q)]; ok {
 		return mapped
 	}
 	return q
@@ -433,8 +470,11 @@ func findOVPK(voicesDir, storageDir, targetName string) string {
 			}
 		}
 	}
-	// Second pass: inspect embedded JSON voice name in case file was renamed.
+	// Second pass: inspect embedded JSON voice name and entrance speaker slug
+	// so renamed files or ASCII speaker IDs (e.g. "028-jashinchan" -> "jashinchan")
+	// resolve cleanly without hardcoded alias tables.
 	if targetName != "" {
+		targetFold := foldAliasKey(targetName)
 		for _, abs := range absDirs {
 			ents, err := os.ReadDir(abs)
 			if err != nil {
@@ -445,8 +485,17 @@ func findOVPK(voicesDir, storageDir, targetName string) string {
 					continue
 				}
 				full := filepath.Join(abs, e.Name())
-				if info, err := inspectOVPKInfo(full); err == nil && strings.EqualFold(info.Name, targetName) {
+				info, err := inspectOVPKInfo(full)
+				if err != nil {
+					continue
+				}
+				if strings.EqualFold(info.Name, targetName) || (targetFold != "" && foldAliasKey(info.Name) == targetFold) {
 					return full
+				}
+				for _, al := range info.Aliases {
+					if strings.EqualFold(al, targetName) || (targetFold != "" && foldAliasKey(al) == targetFold) {
+						return full
+					}
 				}
 			}
 		}

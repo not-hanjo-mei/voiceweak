@@ -416,7 +416,7 @@ func displayAlias(info syllafmt.VoicebankInfo) string {
 	if len(info.Aliases) > 0 {
 		return info.Aliases[0]
 	}
-	return info.Format
+	return ""
 }
 
 func (a *App) refreshVoices() {

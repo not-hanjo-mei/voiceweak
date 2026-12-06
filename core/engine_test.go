@@ -28,7 +28,7 @@ func TestSayProducesAudio(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 	out := filepath.Join(t.TempDir(), "test.wav")
-	if err := Say(tmp, "Jashinchan", "こんにちは", "", out, 100, 0); err != nil {
+	if err := Say(tmp, vb.JSON.Name, "こんにちは", "", out, 100, 0); err != nil {
 		t.Fatalf("Say: %v", err)
 	}
 	fi, err := os.Stat(out)

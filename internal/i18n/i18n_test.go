@@ -65,14 +65,17 @@ func TestLocaleDetectionAndEmotions(t *testing.T) {
 		t.Fatalf("LangButtonLabels len %d != AllOptions len %d", len(Get(ZHT).LangButtonLabels()), len(AllOptions))
 	}
 
-	if got := Get(ZH).EmotionName("teto-sweet"); got != "甜美" {
-		t.Fatalf("ZH teto-sweet = %q", got)
+	if got := Get(ZH).EmotionName("anybank-sweet"); got != "甜美" {
+		t.Fatalf("ZH anybank-sweet = %q", got)
+	}
+	if got := Get(ZH).EmotionName("other-low-key"); got != "低沉" {
+		t.Fatalf("ZH other-low-key = %q", got)
 	}
 	if got := Get(ZHT).EmotionName("happy"); got != "開心" {
 		t.Fatalf("ZHT happy = %q", got)
 	}
-	if got := Get(ZHT).EmotionName("teto-overactive"); got != "元氣" {
-		t.Fatalf("ZHT teto-overactive = %q", got)
+	if got := Get(ZHT).EmotionName("voice-overactive"); got != "元氣" {
+		t.Fatalf("ZHT voice-overactive = %q", got)
 	}
 	if got := Get(JA).EmotionName("happy"); got != "うれしい" {
 		t.Fatalf("JA happy = %q", got)

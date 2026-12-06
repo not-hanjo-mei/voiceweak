@@ -389,16 +389,14 @@ func (m *model) palette() tuiPalette {
 		}
 	}
 	if v := m.currentVoice(); v != nil {
-		nm := strings.ToLower(v.Name)
-		if strings.Contains(nm, "邪神") || strings.Contains(nm, "jashin") {
-			return palettes["emerald"]
+		// Deterministic accent palette derived from the voicebank name (FNV-1a).
+		var h uint32 = 2166136261
+		for i := 0; i < len(v.Name); i++ {
+			h ^= uint32(v.Name[i])
+			h *= 16777619
 		}
-		if strings.Contains(nm, "テト") || strings.Contains(nm, "teto") {
-			return palettes["rose"]
-		}
-		// Deterministic pleasant fallback for other voicebanks.
 		keys := []string{"rose", "emerald", "indigo", "amber", "teal"}
-		return palettes[keys[m.selectedVB%len(keys)]]
+		return palettes[keys[int(h)%len(keys)]]
 	}
 	return palettes["rose"]
 }
@@ -1956,8 +1954,17 @@ func (m model) renderAPI(p tuiPalette, tr *i18n.Catalog, w, h int) string {
 			lipgloss.NewStyle().Foreground(p.muted).Render("[f]")),
 	}, "\n"))
 
-	curlCmd := fmt.Sprintf(`curl -s http://%s/v1/audio/speech -H "Content-Type: application/json" -d '{"model":"tts-1","voice":"Jashinchan","input":"[happy=80]こんにちは、voiceweak！","response_format":"%s"}' -o speech.%s`,
-		m.apiAddr, m.apiDefFmt, m.apiDefFmt)
+	sampleVoice := "alloy"
+	if v := m.currentVoice(); v != nil {
+		if len(v.Aliases) > 0 {
+			sampleVoice = v.Aliases[0]
+		} else if v.Name != "" {
+			sampleVoice = v.Name
+		}
+	}
+	sampleVoiceJSON := strings.ReplaceAll(strconv.Quote(sampleVoice), "'", `'\''`)
+	curlCmd := fmt.Sprintf(`curl -s http://%s/v1/audio/speech -H "Content-Type: application/json" -d '{"model":"tts-1","voice":%s,"input":"こんにちは、voiceweak！","response_format":"%s"}' -o speech.%s`,
+		m.apiAddr, sampleVoiceJSON, m.apiDefFmt, m.apiDefFmt)
 	exCard := renderCard(p, w, false,
 		lipgloss.NewStyle().Bold(true).Foreground(p.text).Render(tr.QuickExample)+"\n"+
 			lipgloss.NewStyle().Foreground(p.secondary).Render(wrapText(curlCmd, max(w-6, 30))),

@@ -252,11 +252,11 @@ func TestSynthesizeInlineTagsEndToEnd(t *testing.T) {
 		t.Fatal("DefaultSynthOptions should enable InlineTags by default")
 	}
 
-	// Verify pause duration increase and valid PCM on Jashinchan.
+	// Verify pause duration increase and valid PCM on first local .ovpk (v1 quantized).
 	if _, err := os.Stat("../邪神ちゃん.ovpk"); err == nil {
-		jc, err := LoadVoiceWithOptions(opts, "Jashinchan")
+		jc, err := LoadVoiceWithOptions(opts, "邪神ちゃん")
 		if err != nil {
-			t.Fatalf("LoadVoice Jashinchan: %v", err)
+			t.Fatalf("LoadVoice 邪神ちゃん: %v", err)
 		}
 		basePCM, sr, err := jc.SynthesizeWithOptions("こんにちは！元気ですの！", "", 100, 0, opts)
 		if err != nil {
@@ -296,11 +296,11 @@ func TestSynthesizeInlineTagsEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Verify prefix-stripped shorthand & mid-sentence scope on Kasane Teto.
+	// Verify prefix-stripped shorthand & mid-sentence scope on v2 float .ovpk.
 	if _, err := os.Stat("../重音テト.ovpk"); err == nil {
-		teto, err := LoadVoiceWithOptions(opts, "Kasane Teto")
+		teto, err := LoadVoiceWithOptions(opts, "重音テト")
 		if err != nil {
-			t.Fatalf("LoadVoice Teto: %v", err)
+			t.Fatalf("LoadVoice 重音テト: %v", err)
 		}
 		pcm, _, err := teto.SynthesizeWithOptions(
 			"本当は[whisper=90]すごく寂しかった[/]んだよね。[pause=200ms][sweet=85]ありがとう！",

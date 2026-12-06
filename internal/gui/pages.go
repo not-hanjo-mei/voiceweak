@@ -363,7 +363,8 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact
 								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 									ui.Text(c, it.Info.Name).FontSize(pickFloat(compact, 13, 14)).FontWeight(700).
 										TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…")
-									ui.Textf(c, tr.MoodsFmt, displayAlias(it.Info), max(len(it.Info.Emotions)-1, 0)).
+									sub := strings.TrimPrefix(fmt.Sprintf(tr.MoodsFmt, displayAlias(it.Info), max(len(it.Info.Emotions)-1, 0)), " · ")
+									ui.Text(c, sub).
 										FontSize(pickFloat(compact, 10.5, 11.5)).TextColor(sc.OnSurfaceVariant).
 										MaxLines(1).Ellipsis("…")
 								})
@@ -992,9 +993,18 @@ func (a *App) viewAPI(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact bo
 			})
 		})
 
+		sampleVoice := "alloy"
+		if v := a.currentVoice(); v != nil {
+			if len(v.Info.Aliases) > 0 {
+				sampleVoice = v.Info.Aliases[0]
+			} else if v.Info.Name != "" {
+				sampleVoice = v.Info.Name
+			}
+		}
+		sampleVoiceJSON := strings.ReplaceAll(fmt.Sprintf("%q", sampleVoice), "'", `'\''`)
 		curlCmd := fmt.Sprintf(
-			`curl -s http://%s/v1/audio/speech -H "Content-Type: application/json" -d '{"model":"tts-1","voice":"Jashinchan","input":"[happy=80]こんにちは、voiceweak！","response_format":"%s"}' -o speech.%s`,
-			a.apiAddr, a.apiDefFmt, a.apiDefFmt,
+			`curl -s http://%s/v1/audio/speech -H "Content-Type: application/json" -d '{"model":"tts-1","voice":%s,"input":"こんにちは、voiceweak！","response_format":"%s"}' -o speech.%s`,
+			a.apiAddr, sampleVoiceJSON, a.apiDefFmt, a.apiDefFmt,
 		)
 		ui.Column(c).FillWidth().Padding(pickFloat(compact, 14, 18), pickFloat(compact, 16, 20)).Radius(22).Background(sc.SurfaceContainerLow).Gap(10).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {

@@ -15,10 +15,10 @@ func TestPureGoTTSBothVoicebanks(t *testing.T) {
 	_ = dicDir
 	outDir := os.Getenv("VW_TTS_OUTDIR")
 
-	// 1. Jashinchan (v1 quantized .dnni) via installed storage + English alias!
-	jc, err := LoadVoice(storage, "Jashinchan")
+	// 1. v1 quantized .dnni voicebank via installed storage.
+	jc, err := LoadVoice(storage, "邪神ちゃん")
 	if err != nil {
-		t.Fatalf("LoadVoice(Jashinchan): %v", err)
+		t.Fatalf("LoadVoice(邪神ちゃん): %v", err)
 	}
 	pcmDate, sr, err := jc.Synthesize("2026年12月6日、AIのテストです。", "", 100, 0)
 	if err != nil {
@@ -56,10 +56,10 @@ func TestPureGoTTSBothVoicebanks(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(outDir, "tts_jc_fast.wav"), WriteWavMono16(pcmFast, sr), 0o644)
 	}
 
-	// 3. Kasane Teto (v2 float32 .dnni) via installed storage + English alias!
-	teto, err := LoadVoice(storage, "Kasane Teto")
+	// 3. v2 float32 .dnni voicebank via installed storage.
+	teto, err := LoadVoice(storage, "重音テト")
 	if err != nil {
-		t.Fatalf("LoadVoice(Kasane Teto): %v", err)
+		t.Fatalf("LoadVoice(重音テト): %v", err)
 	}
 	pcmTeto, sr, err := teto.Synthesize("こんにちは、みなさん。", "", 100, 0)
 	if err != nil {
