@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 
@@ -218,6 +219,9 @@ func printEmotions(cfg *syllafmt.Config, narrator string, asJSON bool) error {
 
 func run(argv []string) error {
 	if len(argv) == 0 {
+		if runtime.GOOS == "android" {
+			return gui.Run("")
+		}
 		usage()
 		return nil
 	}

@@ -1,7 +1,11 @@
-# Compiled binaries
+# Compiled binaries and packaging outputs
 /voiceweak
 /voiceweak-*
 *.exe
+/.mygo/
+/dist/
+*.apk
+*.aab
 
 # Voicebanks, dictionaries, and portable runtime data
 *.ovpk

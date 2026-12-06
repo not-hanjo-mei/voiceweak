@@ -171,22 +171,38 @@ type Catalog struct {
 	MuteUnmute    string
 	ToggleWave    string
 	ExportAudio   string
+	ShareAudio    string
 	RemoveTake    string
 	PlayingStatus string
 	PausedStatus  string
 
 	// Voices page
 	LibraryTitle     string
-	DicMissingLong   string
-	DicOKFmt         string // "Dictionary OK · %s"
-	ImportDic        string
+	DicMissingLong    string
+	DicMissingMobile  string
+	DicOKFmt          string // "Dictionary OK · %s"
+	ImportDic         string
+	ImportDicMobile   string
+	DlgDicMobileTitle string
 	Refresh          string
 	DiscoveredFmt    string // "Discovered %d voicebank(s)"
 	InstalledToast   string // "Installed %s"
 	InstallFailedFmt string // "Install failed: %s"
-	ImportedDicFmt   string // "Imported %d dictionary files"
-	ImportFailedFmt  string // "Import failed: %s"
-	Active           string
+	ImportedDicFmt    string // "Imported %d dictionary files"
+	ImportFailedFmt   string // "Import failed: %s"
+	DeleteVoice       string
+	ConfirmDelVBFmt   string // "Delete voicebank \"%s\" (%s) from voices_dir?"
+	DeletedVBFmt      string // "Deleted %s"
+	DeleteDic         string
+	ConfirmDelDicFmt  string // "Delete %d dictionary files (%s) from %s?"
+	DeletedDicFmt     string // "Deleted %d dictionary files"
+	DeleteConfig      string
+	ConfirmDelCfgFmt  string // "Delete saved config file %s and revert to defaults?"
+	DeletedCfgToast   string
+	DeleteFailedFmt   string // "Delete failed: %s"
+	DeleteBtn         string
+	CancelBtn         string
+	Active            string
 	DirectOVPKTitle  string
 	DirectOVPKDesc   string
 	PathLabel        string
@@ -448,20 +464,36 @@ var catEN = Catalog{
 	MuteUnmute:    "Mute or unmute",
 	ToggleWave:    "Toggle waveform or wavy bar",
 	ExportAudio:   "Export audio",
+	ShareAudio:    "Share audio",
 	RemoveTake:    "Remove take",
 	PlayingStatus: "Playing",
 	PausedStatus:  "Stopped",
 
 	LibraryTitle:     "Standalone Voicebank & Dictionary Library",
-	DicMissingLong:   "Missing — import a MeCab UniDic folder",
-	DicOKFmt:         "Dictionary OK · %s",
-	ImportDic:        "Import dic/",
+	DicMissingLong:    "Missing — import a MeCab UniDic folder",
+	DicMissingMobile:  "Missing — pick dic.zip or select dictionary files",
+	DicOKFmt:          "Dictionary OK · %s",
+	ImportDic:         "Import dic/",
+	ImportDicMobile:   "Import dic (.zip)",
+	DlgDicMobileTitle: "Select dic.zip or MeCab dictionary files",
 	Refresh:          "Refresh",
 	DiscoveredFmt:    "Discovered %d voicebank(s)",
 	InstalledToast:   "Installed %s",
 	InstallFailedFmt: "Install failed: %s",
 	ImportedDicFmt:   "Imported %d dictionary files",
 	ImportFailedFmt:  "Import failed: %s",
+	DeleteVoice:      "Delete voicebank",
+	ConfirmDelVBFmt:  "Delete voicebank %q (%s)? This removes the .ovpk file from storage.",
+	DeletedVBFmt:     "Deleted %s",
+	DeleteDic:        "Delete dictionary",
+	ConfirmDelDicFmt: "Delete %d dictionary file(s) (%s) from %s?",
+	DeletedDicFmt:    "Deleted %d dictionary file(s)",
+	DeleteConfig:     "Delete config.json",
+	ConfirmDelCfgFmt: "Delete saved config %s? Current defaults will be used on next launch.",
+	DeletedCfgToast:  "Deleted config.json",
+	DeleteFailedFmt:  "Delete failed: %s",
+	DeleteBtn:        "Delete",
+	CancelBtn:        "Cancel",
 	Active:           "Active",
 	DirectOVPKTitle:  "Direct .ovpk storage",
 	DirectOVPKDesc:   ".ovpk archives store neural weights uncompressed (ZIP STORE). Installing copies the archive directly into voices_dir with no decompression penalty and half the disk footprint.",
@@ -481,10 +513,10 @@ var catEN = Catalog{
 	Add:             "Add",
 	DeleteEntry:     "Delete entry",
 	PlaceSurface:    "Surface (e.g. voiceweak)",
-	PlaceReading:    "Katakana (ボイスウィーク)",
+	PlaceReading:    "Katakana or py:pinyin",
 	PlaceAccent:     "Accent (0 / 4 / LHHHH)",
 	PlacePOS:        "POS (名詞)",
-	DictHelp:        "Matches greedily (longest first). English entries match case-insensitively on word boundaries. Built-in fallbacks: 重音→カサネ, フリモタン.",
+	DictHelp:        "Longest match wins; ASCII ignores case on word boundaries. Reading accepts kana or py:pinyin (e.g. py:chong yin). Inline: {word|reading}.",
 	ColSurface:      "SURFACE",
 	ColReading:      "READING",
 	ColAccent:       "ACCENT",
@@ -682,20 +714,36 @@ var catZH = Catalog{
 	MuteUnmute:    "静音 / 取消静音",
 	ToggleWave:    "切换波形图 / 波浪条",
 	ExportAudio:   "导出音频",
+	ShareAudio:    "分享音频",
 	RemoveTake:    "删除记录",
 	PlayingStatus: "播放中",
 	PausedStatus:  "已停止",
 
 	LibraryTitle:     "独立声库与分词词典库",
-	DicMissingLong:   "未找到词典 — 请导入 MeCab UniDic 词典目录",
-	DicOKFmt:         "词典就绪 · %s",
-	ImportDic:        "导入 dic/",
+	DicMissingLong:    "未找到词典 — 请导入 MeCab UniDic 词典目录",
+	DicMissingMobile:  "未找到词典 — 请选择 dic.zip 或多选词典文件",
+	DicOKFmt:          "词典就绪 · %s",
+	ImportDic:         "导入 dic/",
+	ImportDicMobile:   "导入词典 (.zip)",
+	DlgDicMobileTitle: "选择 dic.zip 或 MeCab 词典文件",
 	Refresh:          "刷新",
 	DiscoveredFmt:    "已发现 %d 个声库",
 	InstalledToast:   "已安装 %s",
 	InstallFailedFmt: "安装失败：%s",
 	ImportedDicFmt:   "已导入 %d 个词典文件",
 	ImportFailedFmt:  "导入失败：%s",
+	DeleteVoice:      "删除声库",
+	ConfirmDelVBFmt:  "确定删除声库 %q（%s）？将从存储目录移除该 .ovpk 文件。",
+	DeletedVBFmt:     "已删除 %s",
+	DeleteDic:        "删除词典",
+	ConfirmDelDicFmt: "确定删除 %3$s 中的 %1$d 个词典文件（%2$s）？",
+	DeletedDicFmt:    "已删除 %d 个词典文件",
+	DeleteConfig:     "删除 config.json",
+	ConfirmDelCfgFmt: "确定删除配置文件 %s？下次启动将恢复默认设置。",
+	DeletedCfgToast:  "已删除 config.json",
+	DeleteFailedFmt:  "删除失败：%s",
+	DeleteBtn:        "删除",
+	CancelBtn:        "取消",
 	Active:           "当前",
 	DirectOVPKTitle:  "直读 .ovpk 存储",
 	DirectOVPKDesc:   ".ovpk 内的神经网络权重本身采用无压缩 ZIP STORE 存放。安装时会直接复制到 voices_dir，无解压开销且节省一半磁盘空间。",
@@ -715,10 +763,10 @@ var catZH = Catalog{
 	Add:             "添加",
 	DeleteEntry:     "删除词条",
 	PlaceSurface:    "原词（如 voiceweak）",
-	PlaceReading:    "片假名读音（ボイスウィーク）",
+	PlaceReading:    "片假名 或 py:拼音",
 	PlaceAccent:     "重音（0 / 4 / LHHHH）",
 	PlacePOS:        "词性（名詞）",
-	DictHelp:        "按最长词条优先匹配；英文词条不区分大小写且校验单词边界。内置兜底：重音→カサネ、フリモタン。",
+	DictHelp:        "按最长词条优先匹配；英文部分不区分大小写并校验词边界。读音支持假名或 py:拼音（如 py:chong yin）；行内临时注音：{词|读音}。",
 	ColSurface:      "原词",
 	ColReading:      "读音",
 	ColAccent:       "重音",
@@ -916,20 +964,36 @@ var catJA = Catalog{
 	MuteUnmute:    "ミュート切替",
 	ToggleWave:    "波形 / ウェーブ切替",
 	ExportAudio:   "音声を保存",
+	ShareAudio:    "音声を共有",
 	RemoveTake:    "削除",
 	PlayingStatus: "再生中",
 	PausedStatus:  "停止中",
 
 	LibraryTitle:     "ボイスバンク・辞書ライブラリ",
-	DicMissingLong:   "未導入 — MeCab UniDic フォルダを導入してください",
-	DicOKFmt:         "辞書 OK · %s",
-	ImportDic:        "dic/ を導入",
+	DicMissingLong:    "未導入 — MeCab UniDic フォルダを導入してください",
+	DicMissingMobile:  "未導入 — dic.zip または辞書ファイルを選択してください",
+	DicOKFmt:          "辞書 OK · %s",
+	ImportDic:         "dic/ を導入",
+	ImportDicMobile:   "辞書を導入 (.zip)",
+	DlgDicMobileTitle: "dic.zip または MeCab 辞書ファイルを選択",
 	Refresh:          "更新",
 	DiscoveredFmt:    "%d 件の話者を検出",
 	InstalledToast:   "%s を導入しました",
 	InstallFailedFmt: "導入失敗: %s",
 	ImportedDicFmt:   "辞書ファイル %d 件を導入しました",
 	ImportFailedFmt:  "導入失敗: %s",
+	DeleteVoice:      "ボイスバンクを削除",
+	ConfirmDelVBFmt:  "ボイスバンク %q（%s）を削除しますか？.ovpk ファイルがストレージから削除されます。",
+	DeletedVBFmt:     "%s を削除しました",
+	DeleteDic:        "辞書を削除",
+	ConfirmDelDicFmt: "%3$s の辞書ファイル %1$d 件（%2$s）を削除しますか？",
+	DeletedDicFmt:    "辞書ファイル %d 件を削除しました",
+	DeleteConfig:     "config.json を削除",
+	ConfirmDelCfgFmt: "保存済みの設定ファイル %s を削除しますか？次回起動時に初期設定へ戻ります。",
+	DeletedCfgToast:  "config.json を削除しました",
+	DeleteFailedFmt:  "削除失敗: %s",
+	DeleteBtn:        "削除",
+	CancelBtn:        "キャンセル",
 	Active:           "使用中",
 	DirectOVPKTitle:  ".ovpk 直接読み込み",
 	DirectOVPKDesc:   ".ovpk 内の重みファイルは無圧縮（ZIP STORE）です。展開せず voices_dir へそのままコピーするため、解凍負荷がなく容量も約半分に抑えられます。",
@@ -949,10 +1013,10 @@ var catJA = Catalog{
 	Add:             "追加",
 	DeleteEntry:     "削除",
 	PlaceSurface:    "表記（例: voiceweak）",
-	PlaceReading:    "カタカナ読み（ボイスウィーク）",
+	PlaceReading:    "カタカナ / py:ピンイン",
 	PlaceAccent:     "アクセント（0 / 4 / LHHHH）",
 	PlacePOS:        "品詞（名詞）",
-	DictHelp:        "最長一致で適用されます。英単語は大文字小文字を区別せず単語境界で一致します。内蔵補完: 重音→カサネ、フリモタン。",
+	DictHelp:        "最長一致で適用。英字は大文字小文字を区別せず単語境界で一致。読みは仮名または py:ピンイン対応。文中指定: {語|読み}。",
 	ColSurface:      "表記",
 	ColReading:      "読み",
 	ColAccent:       "アクセント",

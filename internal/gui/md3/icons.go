@@ -30,6 +30,7 @@ var (
 	IconStop       = svgFilled(`<rect x="6" y="6" width="12" height="12" rx="2.5"/>`)
 	IconReplay     = svgIcon(`<path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.7"/><path d="M4 4v4.7h4.7"/>`)
 	IconSave       = svgIcon(`<path d="M12 4v11"/><path d="M7.5 11.5 12 16l4.5-4.5"/><path d="M4 19.5h16"/>`)
+	IconShare      = svgIcon(`<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5 15.4 17.5M15.4 6.5 8.6 10.5"/>`)
 	IconPlus       = svgIcon(`<path d="M12 5v14M5 12h14"/>`)
 	IconFolder     = svgIcon(`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`)
 	IconTrash      = svgIcon(`<path d="M4 7h16"/><path d="M9 4h6"/><path d="M7 7l1 13h8l1-13"/>`)

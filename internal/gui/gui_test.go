@@ -259,3 +259,96 @@ func TestMD3GUINavigationAndSnapshots(t *testing.T) {
 		savePNG(t, filepath.Join(snapDir, "11_studio_ja.png"), tt)
 	}
 }
+
+func TestMD3GUIMobileLayoutAndSnapshots(t *testing.T) {
+	cfg := &syllafmt.Config{
+		VoicesDir:    "../..",
+		UserDic:      filepath.Join(t.TempDir(), "user_dict.csv"),
+		DefaultSpeed: 100,
+		Language:     "zh",
+	}
+	app := newApp(cfg, detectAndRegisterFont())
+	app.dictRows = []dictRow{
+		{Surface: "voiceweak", Reading: "ボイスウィーク", Accent: "4", POS: "名詞"},
+		{Surface: "重音テト", Reading: "カサネテト", Accent: "LHHHH", POS: "名詞"},
+	}
+	peaks := make([]float32, 48)
+	for i := range peaks {
+		x := float64(i) / float64(len(peaks))
+		peaks[i] = float32(math.Max(0.1, math.Min(1.0, math.Sin(x*math.Pi)*(0.45+0.55*math.Abs(math.Sin(x*17.0))))))
+	}
+	vName := "重音テト"
+	if v := app.currentVoice(); v != nil {
+		vName = v.Info.Name
+	}
+	tk1 := &synthTake{
+		ID: 1, Text: "[sweet=80]こんにちは、voiceweak！",
+		VoiceName: vName, Emotion: "teto-sweet=80",
+		Speed: 100, Pitch: 0, Format: "wav", SampleRate: 48000,
+		Peaks: peaks, Duration: 3400 * time.Millisecond,
+	}
+	app.takes = []*synthTake{tk1}
+	app.activeTake = tk1
+	app.seekFrac = 0.38
+	app.statusText = "就绪 · 3.40s 音频"
+	app.themeMode = md3.ModeDark
+
+	tt := ui.NewTester(app.view, 390, 844)
+	tt.Advance(350 * time.Millisecond)
+
+	if !tt.HasText("合成") {
+		t.Fatalf("mobile studio view missing expected label; got %q", tt.Texts())
+	}
+
+	snapDir := os.Getenv("VOICEWEAK_MOBILE_SNAP_DIR")
+	if snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "01_mobile_studio_dark_zh.png"), tt)
+		app.themeMode = md3.ModeLight
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		savePNG(t, filepath.Join(snapDir, "02_mobile_studio_light_zh.png"), tt)
+		app.themeMode = md3.ModeDark
+		tt.Frame()
+	}
+
+	// Switch to English so bottom-nav labels ("Voices", "Dict", "API", "Settings")
+	// are distinct from in-page section headers during tt.Click testing.
+	app.langPref = "en"
+	tt.Frame()
+	for _, tc := range []struct {
+		tab, expect, snap string
+	}{
+		{"Voices", "Standalone Voicebank & Dictionary Library", "03_mobile_voices_dark.png"},
+		{"Dict", "Custom Pronunciation Dictionary", "04_mobile_dict_dark.png"},
+		{"API", "OpenAI API", "05_mobile_api_dark.png"},
+		{"Settings", "Appearance", "06_mobile_settings_dark.png"},
+	} {
+		if err := tt.Click(tc.tab); err != nil {
+			t.Fatalf("click bottom nav %q: %v", tc.tab, err)
+		}
+		tt.Advance(250 * time.Millisecond)
+		if !tt.HasText(tc.expect) {
+			t.Fatalf("tab %q did not show %q; texts=%q", tc.tab, tc.expect, tt.Texts())
+		}
+		if snapDir != "" {
+			savePNG(t, filepath.Join(snapDir, tc.snap), tt)
+		}
+	}
+
+	// Also verify Chinese bottom-nav tabs render cleanly on narrow 360dp phone width.
+	app.langPref = "zh"
+	app.page = pageDict
+	ttNarrow := ui.NewTester(app.view, 360, 780)
+	ttNarrow.Advance(250 * time.Millisecond)
+	if !ttNarrow.HasText("自定义发音词典") {
+		t.Fatalf("360dp dict missing expected header")
+	}
+	if snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "07_mobile_360_dict_zh.png"), ttNarrow)
+		app.page = pageSettings
+		ttNarrow.Frame()
+		ttNarrow.Advance(250 * time.Millisecond)
+		savePNG(t, filepath.Join(snapDir, "08_mobile_360_settings_zh.png"), ttNarrow)
+	}
+}
+

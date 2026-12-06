@@ -97,26 +97,85 @@ func NavRailItem(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, 
 	return btn.Clicked()
 }
 
+// NavBarItem draws a Material Design 3 bottom navigation bar destination for
+// compact/phone layouts, with an animated active indicator pill and optional dot badge.
+func NavBarItem(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, active, badge bool) bool {
+	btn := ui.ButtonBase(c.Key(key)).
+		Grow(1).MinWidth(0).FillHeight().PaddingY(4).
+		Cursor(ui.CursorPointer).Label(label).FocusRing(false)
+	pillW := btn.Animate("pillW", pickF(active, 52, 30), animMedium)
+	pressed := btn.Pressed()
+	fg := sc.OnSurfaceVariant
+	if active {
+		fg = sc.OnSecondaryContainer
+	}
+	btn.Children(func() {
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(3).Children(func() {
+			ui.Box(c).Size(52, 28).Draw(func(p *ui.Painter, r ui.Rect) {
+				if active {
+					bg := sc.SecondaryContainer
+					if pressed {
+						bg = StateLayer(bg, sc.OnSecondaryContainer, 0.12)
+					}
+					px := r.X + (r.W-pillW)/2
+					p.Fill(ui.Rect{X: px, Y: r.Y, W: pillW, H: r.H}, bg, r.H/2)
+				} else if pressed {
+					p.Fill(r, sc.OnSurface.Alpha(0.11), r.H/2)
+				}
+				ir := ui.Rect{X: r.X + (r.W-20)/2, Y: r.Y + (r.H-20)/2, W: 20, H: 20}
+				p.Icon(icon, ir, fg)
+				if badge {
+					p.Fill(ui.Rect{X: ir.X + ir.W - 2, Y: ir.Y - 1, W: 7, H: 7}, sc.Tertiary, 3.5)
+				}
+			})
+			t := ui.Text(c, label).FontSize(10.5).MaxLines(1).Ellipsis("…").
+				TextColor(pickC(active, sc.OnSurface, sc.OnSurfaceVariant))
+			if active {
+				t.FontWeight(700)
+			} else {
+				t.FontWeight(500)
+			}
+		})
+	})
+	return btn.Clicked()
+}
+
 // SegmentedPills renders an MD3 Expressive connected pill selector.
 // The active segment morphs into a full capsule; unselected segments have soft
 // small inner corners and rounded outer end-caps.
 func SegmentedPills(c *ui.Context, sc Scheme, key any, labels []string, selected *int) bool {
+	return segmentedPills(c, sc, key, labels, selected, false)
+}
+
+// SegmentedPillsCompact renders a full-width compact pill selector suited to narrow screens.
+func SegmentedPillsCompact(c *ui.Context, sc Scheme, key any, labels []string, selected *int) bool {
+	return segmentedPills(c, sc, key, labels, selected, true)
+}
+
+func segmentedPills(c *ui.Context, sc Scheme, key any, labels []string, selected *int, compact bool) bool {
 	changed := false
-	ui.Row(c.Key(key)).Gap(3).AlignItems(ui.Center).Children(func() {
+	row := ui.Row(c.Key(key)).Gap(3).AlignItems(ui.Center)
+	if compact {
+		row.FillWidth()
+	}
+	row.Children(func() {
 		n := len(labels)
 		for i, lbl := range labels {
 			active := *selected == i
 			btn := ui.ButtonBase(c.Key(i)).
-				Height(36).PaddingX(16).
+				Height(pickF(compact, 38, 36)).PaddingX(pickF(compact, 6, 16)).
 				Cursor(ui.CursorPointer).Label(lbl).FocusRing(false)
+			if compact {
+				btn.Grow(1).MinWidth(0)
+			}
 
 			rL := float32(7)
 			rR := float32(7)
 			if i == 0 || active {
-				rL = 18
+				rL = pickF(compact, 19, 18)
 			}
 			if i == n-1 || active {
-				rR = 18
+				rR = pickF(compact, 19, 18)
 			}
 			bg := sc.SecondaryContainer
 			fg := sc.OnSecondaryContainer
@@ -131,7 +190,7 @@ func SegmentedPills(c *ui.Context, sc Scheme, key any, labels []string, selected
 			}
 			btn.Radius(rL, rR, rR, rL).Background(bg).Children(func() {
 				ui.Row(c).FillHeight().Center().Children(func() {
-					t := ui.Text(c, lbl).FontSize(13).TextColor(fg)
+					t := ui.Text(c, lbl).FontSize(pickF(compact, 12, 13)).TextColor(fg).MaxLines(1).Ellipsis("…")
 					if active {
 						t.FontWeight(600)
 					} else {
@@ -227,6 +286,8 @@ func IconButton(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, s
 		bg, fg = sc.SecondaryContainer, sc.OnSecondaryContainer
 	case BtnOutlined:
 		bg, fg, border, bw = ui.Transparent, sc.OnSurfaceVariant, sc.OutlineVariant, 1
+	case BtnDangerTonal:
+		bg, fg = sc.ErrorContainer, sc.OnErrorContainer
 	default:
 		bg = ui.Transparent
 		fg = pickC(active, sc.Primary, sc.OnSurfaceVariant)
@@ -235,7 +296,7 @@ func IconButton(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, s
 		bg, fg = sc.PrimaryContainer, sc.OnPrimaryContainer
 	}
 	if disabled {
-		if variant == BtnFilled || variant == BtnTonal {
+		if variant == BtnFilled || variant == BtnTonal || variant == BtnDangerTonal {
 			bg = sc.OnSurface.Alpha(0.10)
 		}
 		fg = sc.OnSurface.Alpha(0.38)
@@ -320,6 +381,7 @@ func Chip(c *ui.Context, sc Scheme, key any, label string, selected, showCheck, 
 type SliderOpts struct {
 	Label      string
 	TrackH     float32 // default 5
+	HitH       float32 // optional minimum touch-target height (default 22)
 	CenterZero bool    // highlight span from 0 instead of left edge
 	Hue        bool    // render continuous OKLCH hue strip
 	Wavy       bool    // animate active track as a gentle sine wave when Waving
@@ -341,8 +403,12 @@ func Slider(c *ui.Context, sc Scheme, key any, value *float64, lo, hi float64, o
 	}
 	const padX float32 = 6
 
+	minH := max(handleH+4, 22)
+	if opts.HitH > minH {
+		minH = opts.HitH
+	}
 	sl := ui.SliderBase(c.Key(key), value, lo, hi).
-		Height(max(handleH+4, 22)).PaddingX(padX).Grow(1).MinWidth(48).
+		Height(minH).PaddingX(padX).Grow(1).MinWidth(48).
 		Cursor(pickCursor(!opts.Disabled, ui.CursorPointer, ui.CursorDefault)).
 		Disabled(opts.Disabled).FocusRing(false)
 	if opts.Label != "" {
@@ -516,7 +582,7 @@ func Switch(c *ui.Context, sc Scheme, key any, on *bool, label string) bool {
 // with MD3 Expressive color roles and a vertical pill playhead bar.
 func WaveformScrubber(c *ui.Context, sc Scheme, key any, progress *float64, peaks []float32, playing bool, disabled bool, pressedOut ...*bool) bool {
 	sl := ui.SliderBase(c.Key(key), progress, 0, 1).
-		Height(24).PaddingX(4).Grow(1).MinWidth(100).
+		Height(24).PaddingX(4).Grow(1).MinWidth(60).
 		Cursor(pickCursor(!disabled, ui.CursorPointer, ui.CursorDefault)).
 		Label("Playback waveform").Disabled(disabled).FocusRing(false)
 
@@ -595,12 +661,17 @@ func SwatchButton(c *ui.Context, sc Scheme, key any, hex string, selected bool) 
 
 // PaletteCard renders one selectable MD3 palette style card with 3 tonal dots.
 func PaletteCard(c *ui.Context, sc Scheme, seed ui.Color, meta PaletteMeta, selected bool) bool {
+	return PaletteCardWidth(c, sc, seed, meta, selected, 148)
+}
+
+// PaletteCardWidth renders one selectable MD3 palette style card with an explicit width.
+func PaletteCardWidth(c *ui.Context, sc Scheme, seed ui.Color, meta PaletteMeta, selected bool, width float32) bool {
 	dots := PreviewDots(seed, meta.Style)
 	previewSc := BuildScheme(seed, meta.Style, sc.Dark)
 	cardBg := previewSc.PrimaryContainer.Mix(sc.SurfaceContainerLow, pickF(sc.Dark, 0.52, 0.40))
 
 	btn := ui.ButtonBase(c.Key(meta.Style)).
-		Width(148).MinHeight(106).Padding(13).Radius(18).
+		Width(width).MinHeight(102).Padding(13).Radius(18).
 		Background(cardBg).Cursor(ui.CursorPointer).
 		Label(meta.Title).FocusRing(false)
 	if selected {

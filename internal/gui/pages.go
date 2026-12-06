@@ -28,6 +28,10 @@ func (a *App) view(c *ui.Context) {
 		c.SetZoom(float32(a.zoom))
 	}
 
+	winW, winH := c.Size()
+	compact := winW > 0 && winW < 720
+	a.syncWindowChrome(sc, compact)
+
 	// Global keyboard shortcuts: Ctrl/Cmd+Enter synthesizes in Studio; Space toggles play when not typing.
 	if c.Shortcut(ui.Cmd, ui.KeyEnter) || c.Shortcut(ui.Ctrl, ui.KeyEnter) {
 		a.synthesizeAsync(true)
@@ -36,7 +40,49 @@ func (a *App) view(c *ui.Context) {
 		a.togglePlay()
 	}
 
-	// Tinted outer shell (MD3 Expressive frame).
+	renderPage := func() {
+		switch a.page {
+		case pageStudio:
+			a.viewStudio(c, sc, tr, compact, winW)
+		case pageVoices:
+			a.viewVoices(c, sc, tr, compact, winW)
+		case pageDict:
+			a.viewDict(c, sc, tr, compact)
+		case pageAPI:
+			a.viewAPI(c, sc, tr, compact)
+		case pageSettings:
+			a.viewSettings(c, sc, tr, compact, winW)
+		}
+	}
+
+	if compact {
+		hideChromeForIME := isMobileOS() && winH > 0 && winH < 560 && c.FocusTakesText()
+		ui.Column(c).Fill().Background(sc.Surface).Children(func() {
+			a.viewTopBar(c, sc, tr, true)
+
+			ui.Box(c).Grow(1).FillWidth().Clip().Children(func() {
+				ui.Scroll(c.Key(a.page)).Fill().Padding(4, 14, 18, 14).Children(renderPage)
+
+				if a.toastMsg != "" && time.Now().Before(a.toastUntil) {
+					ui.Box(c.Key("toast")).Absolute().Left(14).Right(14).Bottom(8).ZIndex(30).
+						Padding(10, 14).Radius(14).Background(sc.InverseSurface).
+						Shadow(0, 4, 14, 0, sc.Shadow).Children(func() {
+						ui.Text(c, a.toastMsg).FontSize(12).FontWeight(500).
+							TextColor(sc.InverseOnSurface).MaxLines(3).Ellipsis("…")
+					})
+					c.After(time.Until(a.toastUntil) + 20*time.Millisecond)
+				}
+			})
+
+			if !hideChromeForIME {
+				a.viewMobilePlayerBar(c, sc, tr)
+				a.viewBottomNav(c, sc, tr)
+			}
+		})
+		return
+	}
+
+	// Tinted outer shell (MD3 Expressive desktop frame).
 	ui.Row(c).Fill().Background(sc.SurfaceContainerLow).Padding(10, 10, 10, 0).Children(func() {
 		a.viewNavRail(c, sc, tr)
 
@@ -44,23 +90,10 @@ func (a *App) view(c *ui.Context) {
 		ui.Box(c).Grow(1).FillHeight().Radius(24).Background(sc.Surface).Clip().
 			Border(1, sc.OutlineVariant.Alpha(0.35)).Children(func() {
 			ui.Column(c).Fill().Children(func() {
-				a.viewTopBar(c, sc, tr)
+				a.viewTopBar(c, sc, tr, false)
 
 				// Scrollable page body reserving space for the floating player bar.
-				ui.Scroll(c.Key(a.page)).Grow(1).FillWidth().Padding(4, 28, 114, 28).Children(func() {
-					switch a.page {
-					case pageStudio:
-						a.viewStudio(c, sc, tr)
-					case pageVoices:
-						a.viewVoices(c, sc, tr)
-					case pageDict:
-						a.viewDict(c, sc, tr)
-					case pageAPI:
-						a.viewAPI(c, sc, tr)
-					case pageSettings:
-						a.viewSettings(c, sc, tr)
-					}
-				})
+				ui.Scroll(c.Key(a.page)).Grow(1).FillWidth().Padding(4, 28, 114, 28).Children(renderPage)
 			})
 
 			// Floating toast notification above the player bar.
@@ -75,6 +108,31 @@ func (a *App) view(c *ui.Context) {
 
 			// Detached floating bottom player bar.
 			a.viewPlayerBar(c, sc, tr)
+		})
+	})
+}
+
+func (a *App) viewBottomNav(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
+	ui.Column(c.Key("bottom-nav")).FillWidth().Shrink(0).Background(sc.SurfaceContainer).Children(func() {
+		ui.Box(c).FillWidth().Height(1).Background(sc.OutlineVariant.Alpha(0.35))
+		ui.Row(c).FillWidth().Height(62).Padding(2, 4, 4, 4).AlignItems(ui.Center).Children(func() {
+			navItems := []struct {
+				id    pageID
+				icon  *ui.SVG
+				label string
+				badge bool
+			}{
+				{pageStudio, md3.IconStudio, tr.NavStudio, false},
+				{pageVoices, md3.IconVoices, tr.NavVoices, false},
+				{pageDict, md3.IconDict, tr.NavDict, false},
+				{pageAPI, md3.IconAPI, tr.NavAPI, a.apiRunning},
+				{pageSettings, md3.IconSettings, tr.NavSettings, false},
+			}
+			for _, it := range navItems {
+				if md3.NavBarItem(c, sc, it.id, it.icon, it.label, a.page == it.id, it.badge) {
+					a.page = it.id
+				}
+			}
 		})
 	})
 }
@@ -144,7 +202,7 @@ func (a *App) viewNavRail(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 	})
 }
 
-func (a *App) viewTopBar(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
+func (a *App) viewTopBar(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact bool) {
 	title := greetingTitle(tr)
 	switch a.page {
 	case pageVoices:
@@ -157,8 +215,17 @@ func (a *App) viewTopBar(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 		title = tr.TitleSettings
 	}
 
-	ui.Row(c).FillWidth().Padding(16, 28, 10, 28).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-		ui.Text(c, title).FontSize(26).FontWeight(700).TextColor(sc.OnSurface)
+	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12)
+	titleSz := float32(26)
+	if compact {
+		row.Padding(10, 16, 6, 16)
+		titleSz = 21
+	} else {
+		row.Padding(16, 28, 10, 28)
+	}
+	row.Children(func() {
+		ui.Text(c, title).FontSize(titleSz).FontWeight(700).TextColor(sc.OnSurface).
+			MaxLines(1).Ellipsis("…").Grow(1).MinWidth(0)
 
 		// Quick Light / Dark theme toggle icon button.
 		icon := md3.IconMoon
@@ -196,11 +263,15 @@ func (a *App) drawAvatar(c *ui.Context, sc md3.Scheme, bmp *ui.Bitmap, name stri
 
 // --- Page 1: Studio ---
 
-func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
-	ui.Column(c).FillWidth().Gap(14).Children(func() {
+func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact bool, winW float32) {
+	gap := float32(14)
+	if compact {
+		gap = 12
+	}
+	ui.Column(c).FillWidth().Gap(gap).Children(func() {
 		// Section 1: Voicebank selector strip.
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
 				ui.Text(c, tr.Voicebanks).FontSize(15).FontWeight(600).TextColor(sc.OnSurface)
 				if !a.dicOK {
 					ui.Text(c, tr.DicMissingShort).FontSize(12).FontWeight(500).TextColor(sc.Error)
@@ -208,9 +279,9 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			})
 
 			if len(a.voices) == 0 {
-				ui.Row(c).FillWidth().Padding(18).Radius(20).Background(sc.SurfaceContainerLow).
-					AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Column(c).Gap(3).Children(func() {
+				ui.Row(c).FillWidth().Padding(16).Radius(20).Background(sc.SurfaceContainerLow).
+					AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
+					ui.Column(c).Gap(3).Grow(1).MinWidth(180).Children(func() {
 						ui.Text(c, tr.NoVBTitle).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
 						ui.Text(c, tr.NoVBDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
 					})
@@ -219,13 +290,31 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 					}
 				})
 			} else {
-				ui.Row(c).FillWidth().Gap(12).Wrap().Children(func() {
+				stripGap := float32(12)
+				var compactCardW float32
+				if compact {
+					stripGap = 8
+					avail := winW - 28
+					if avail >= 328 {
+						compactCardW = float32(math.Floor(float64((avail - stripGap) / 2)))
+					}
+				}
+				ui.Row(c).FillWidth().Gap(stripGap).Wrap().Children(func() {
 					for i := range a.voices {
 						it := &a.voices[i]
 						active := i == a.selectedVB
 						card := ui.ButtonBase(c.Key(it.Info.Name)).
-							MinWidth(228).Padding(8, 14, 8, 8).Radius(16).
-							Cursor(ui.CursorPointer).Label(it.Info.Name).FocusRing(false)
+							Radius(16).Cursor(ui.CursorPointer).Label(it.Info.Name).FocusRing(false)
+						if compact {
+							card.Padding(8, 10, 8, 8)
+							if compactCardW > 0 {
+								card.Width(compactCardW)
+							} else {
+								card.FillWidth()
+							}
+						} else {
+							card.MinWidth(228).Padding(8, 14, 8, 8)
+						}
 						if active {
 							wash := sc.PrimaryContainer.Mix(sc.SurfaceContainerLow, 0.30)
 							card.Gradient(wash, sc.SecondaryContainer.Mix(sc.SurfaceContainerLow, 0.45), 135).
@@ -237,18 +326,26 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 							}
 							card.Background(bg).Border(1, sc.OutlineVariant.Alpha(0.45))
 						}
+						avSz := float32(44)
+						avRad := float32(12)
+						if compact {
+							avSz = 36
+							avRad = 10
+						}
 						card.Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(11).Children(func() {
-								a.drawAvatar(c, sc, it.Avatar, it.Info.Name, 44, 12)
-								ui.Column(c).Gap(1).Children(func() {
-									ui.Text(c, it.Info.Name).FontSize(14).FontWeight(700).TextColor(sc.OnSurface)
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(pickFloat(compact, 8, 11)).Children(func() {
+								a.drawAvatar(c, sc, it.Avatar, it.Info.Name, avSz, avRad)
+								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+									ui.Text(c, it.Info.Name).FontSize(pickFloat(compact, 13, 14)).FontWeight(700).
+										TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…")
 									ui.Textf(c, tr.MoodsFmt, displayAlias(it.Info), max(len(it.Info.Emotions)-1, 0)).
-										FontSize(11.5).TextColor(sc.OnSurfaceVariant)
+										FontSize(pickFloat(compact, 10.5, 11.5)).TextColor(sc.OnSurfaceVariant).
+										MaxLines(1).Ellipsis("…")
 								})
 								if active {
-									ui.Spacer(c)
-									ui.Box(c).Size(22, 22).Radius(11).Background(sc.Primary).Center().Children(func() {
-										ui.Icon(c, md3.IconCheck).Size(13, 13).TextColor(sc.OnPrimary)
+									ui.Box(c).Size(pickFloat(compact, 18, 22), pickFloat(compact, 18, 22)).
+										Radius(pickFloat(compact, 9, 11)).Background(sc.Primary).Center().Shrink(0).Children(func() {
+										ui.Icon(c, md3.IconCheck).Size(pickFloat(compact, 11, 13), pickFloat(compact, 11, 13)).TextColor(sc.OnPrimary)
 									})
 								}
 							})
@@ -261,17 +358,20 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			}
 		})
 
-		// Section 2: Main 2-column workspace (Composer left | Expression right).
-		ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Start).Children(func() {
-			// LEFT: Script composer card.
-			ui.Column(c).Grow(1.55).MinWidth(380).Padding(16, 18).Radius(22).
-				Background(sc.SurfaceContainerLow).Gap(11).Children(func() {
+		renderComposer := func() {
+			card := ui.Column(c).Radius(22).Background(sc.SurfaceContainerLow).Gap(11)
+			if compact {
+				card.FillWidth().Padding(14, 14)
+			} else {
+				card.Grow(1.55).MinWidth(380).Padding(16, 18)
+			}
+			card.Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 					ui.Text(c, tr.Script).FontSize(15).FontWeight(600).TextColor(sc.OnSurface)
 					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 						ui.Textf(c, tr.CharsFmt, len([]rune(a.script))).FontSize(12).TextColor(sc.OnSurfaceVariant)
 						if a.script != "" {
-							if md3.IconButton(c, sc, "clear-script", md3.IconClose, tr.ClearText, 26, md3.BtnText, false, false) {
+							if md3.IconButton(c, sc, "clear-script", md3.IconClose, tr.ClearText, pickFloat(compact, 30, 26), md3.BtnText, false, false) {
 								a.script = ""
 							}
 						}
@@ -281,7 +381,7 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 				ui.Box(c).FillWidth().Radius(16).Background(sc.SurfaceContainerLowest).
 					Border(1, sc.OutlineVariant.Alpha(0.75)).Padding(12, 14).Children(func() {
 					ui.TextAreaBase(c.Key("script-input"), &a.script).
-						FillWidth().Height(170).
+						FillWidth().Height(pickFloat(compact, 132, 170)).
 						FontSize(15).LineHeight(1.55).
 						TextColor(sc.OnSurface).
 						Placeholder(tr.ScriptPlace).
@@ -291,7 +391,7 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 						FocusRing(false)
 				})
 
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
 					ui.Text(c, tr.BuiltinDict).FontSize(11.5).FontWeight(600).TextColor(sc.OnSurfaceVariant).Margin(0, 2, 0, 0)
 					if md3.Chip(c, sc, "opt-en", tr.OptEnDict, a.enKatakana, true, false) {
 						a.enKatakana = !a.enKatakana
@@ -307,14 +407,13 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
 					ui.Text(c, tr.Format).FontSize(11.5).FontWeight(600).TextColor(sc.OnSurfaceVariant).Margin(0, 4, 0, 0)
 					for _, f := range []string{"wav", "flac", "mp3", "opus", "aac"} {
-						needsFF := f == "mp3" || f == "opus" || f == "aac"
-						if md3.Chip(c, sc, "fmt-"+f, strings.ToUpper(f), a.format == f, false, needsFF && !a.hasFFmpeg) {
+						if md3.Chip(c, sc, "fmt-"+f, strings.ToUpper(f), a.format == f, false, !a.canEncodeFormat(f)) {
 							a.format = f
 						}
 					}
 				})
 
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Padding(4, 0, 0, 0).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Padding(4, 0, 0, 0).Children(func() {
 					st := a.statusText
 					stCol := sc.OnSurfaceVariant
 					if st == "" {
@@ -323,7 +422,7 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 					if a.statusIsError {
 						stCol = sc.Error
 					}
-					ui.Text(c, st).FontSize(12).TextColor(stCol).MaxLines(1).Ellipsis("…").Grow(1)
+					ui.Text(c, st).FontSize(12).TextColor(stCol).MaxLines(1).Ellipsis("…").Grow(1).MinWidth(0)
 
 					lbl := tr.Synthesize
 					if a.synthesizing {
@@ -334,16 +433,22 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 					}
 				})
 			})
+		}
 
-			// RIGHT: Prosody & Emotion mixer card.
-			ui.Column(c).Grow(1.0).MinWidth(270).MaxWidth(380).Padding(16, 18).Radius(22).
-				Background(sc.SurfaceContainerLow).Gap(8).Children(func() {
+		renderExpression := func() {
+			card := ui.Column(c).Radius(22).Background(sc.SurfaceContainerLow).Gap(pickFloat(compact, 4, 8))
+			if compact {
+				card.FillWidth().Padding(14, 14)
+			} else {
+				card.Grow(1.0).MinWidth(270).MaxWidth(380).Padding(16, 18)
+			}
+			card.Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Icon(c, md3.IconTune).Size(17, 17).TextColor(sc.Primary)
 						ui.Text(c, tr.Expression).FontSize(15).FontWeight(600).TextColor(sc.OnSurface)
 					})
-					resetBtn := ui.ButtonBase(c.Key("reset-expr")).Padding(4, 10).Radius(12).
+					resetBtn := ui.ButtonBase(c.Key("reset-expr")).Padding(6, 10).Radius(12).
 						Cursor(ui.CursorPointer).Label(tr.Reset).FocusRing(false)
 					if resetBtn.Hovered() {
 						resetBtn.Background(sc.Primary.Alpha(0.08))
@@ -358,13 +463,13 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 					}
 				})
 
-				a.viewLabeledSlider(c, sc, "sl-speed", tr.Speed, fmt.Sprintf("%d%%", int(math.Round(a.speed))), &a.speed, 50, 200, false)
+				a.viewLabeledSlider(c, sc, "sl-speed", tr.Speed, fmt.Sprintf("%d%%", int(math.Round(a.speed))), &a.speed, 50, 200, false, compact)
 				pv := int(math.Round(a.pitch))
 				pStr := fmt.Sprintf("%d ct", pv)
 				if pv > 0 {
 					pStr = fmt.Sprintf("+%d ct", pv)
 				}
-				a.viewLabeledSlider(c, sc, "sl-pitch", tr.Pitch, pStr, &a.pitch, -300, 300, true)
+				a.viewLabeledSlider(c, sc, "sl-pitch", tr.Pitch, pStr, &a.pitch, -300, 300, true, compact)
 
 				if v := a.currentVoice(); v != nil {
 					emos := sortedEmotionKeys(v.Info.Emotions)
@@ -373,14 +478,27 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 						ui.Text(c, tr.Emotions).FontSize(12.5).FontWeight(600).TextColor(sc.OnSurfaceVariant)
 						for _, ek := range emos {
 							val := a.emotionVals[ek]
-							if a.viewLabeledSlider(c, sc, "emo-"+ek, tr.EmotionName(ek), fmt.Sprintf("%d", int(math.Round(val))), &val, 0, 100, false) {
+							if a.viewLabeledSlider(c, sc, "emo-"+ek, tr.EmotionName(ek), fmt.Sprintf("%d", int(math.Round(val))), &val, 0, 100, false, compact) {
 								a.emotionVals[ek] = val
 							}
 						}
 					}
 				}
 			})
-		})
+		}
+
+		// Section 2: Main workspace (2-column on desktop, stacked on mobile).
+		if compact {
+			ui.Column(c).FillWidth().Gap(12).Children(func() {
+				renderComposer()
+				renderExpression()
+			})
+		} else {
+			ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Start).Children(func() {
+				renderComposer()
+				renderExpression()
+			})
+		}
 
 		// Section 3: Recent synthesized takes.
 		if len(a.takes) > 0 {
@@ -402,22 +520,22 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 					}
 				})
 
-				ui.Column(c).FillWidth().Radius(20).Background(sc.SurfaceContainerLow).Padding(8).Gap(4).Children(func() {
+				ui.Column(c).FillWidth().Radius(20).Background(sc.SurfaceContainerLow).Padding(pickFloat(compact, 6, 8)).Gap(4).Children(func() {
 					for i, tk := range a.takes {
 						isActive := a.activeTake != nil && a.activeTake.ID == tk.ID
-						row := ui.ButtonBase(c.Key(tk.ID)).FillWidth().Padding(8, 12).Radius(14).
+						row := ui.ButtonBase(c.Key(tk.ID)).FillWidth().Padding(8, pickFloat(compact, 8, 12)).Radius(14).
 							Cursor(ui.CursorPointer).Label(truncateRunes(tk.Text, 36)).FocusRing(false)
 						if isActive {
 							row.Background(sc.SecondaryContainer)
 						} else if row.Hovered() {
 							row.Background(sc.SurfaceContainer)
 						}
-						var exportClicked, deleteClicked bool
+						var exportClicked, shareClicked, deleteClicked bool
 						row.Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-								a.drawAvatar(c, sc, a.avatarForVoice(tk.VoiceName), tk.VoiceName, 36, 10)
-								ui.Column(c).Grow(1).Gap(2).Children(func() {
-									ui.Text(c, truncateRunes(tk.Text, 56)).FontSize(13.5).FontWeight(600).
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(pickFloat(compact, 8, 12)).Children(func() {
+								a.drawAvatar(c, sc, a.avatarForVoice(tk.VoiceName), tk.VoiceName, pickFloat(compact, 32, 36), pickFloat(compact, 8, 10))
+								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+									ui.Text(c, truncateRunes(tk.Text, 56)).FontSize(pickFloat(compact, 13, 13.5)).FontWeight(600).
 										TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…")
 									sub := tk.VoiceName
 									if tk.Emotion != "" {
@@ -429,14 +547,25 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 									if tk.Pitch != 0 {
 										sub += fmt.Sprintf(" · %+d ct", tk.Pitch)
 									}
-									ui.Text(c, sub).FontSize(11.5).TextColor(sc.OnSurfaceVariant).MaxLines(1).Ellipsis("…")
+									if compact {
+										sub += " · " + formatDur(tk.Duration)
+									}
+									ui.Text(c, sub).FontSize(11).TextColor(sc.OnSurfaceVariant).MaxLines(1).Ellipsis("…")
 								})
-								ui.Text(c, formatDur(tk.Duration)).FontSize(12).FontWeight(500).TextColor(sc.OnSurfaceVariant)
-								exportClicked = md3.IconButton(c, sc, "exp", md3.IconSave, tr.ExportAudio, 30, md3.BtnText, false, false)
-								deleteClicked = md3.IconButton(c, sc, "del", md3.IconClose, tr.RemoveTake, 30, md3.BtnText, false, false)
+								if !compact {
+									ui.Text(c, formatDur(tk.Duration)).FontSize(12).FontWeight(500).TextColor(sc.OnSurfaceVariant)
+								}
+								btnSz := pickFloat(compact, 32, 30)
+								if isMobileOS() {
+									shareClicked = md3.IconButton(c, sc, "shr", md3.IconShare, tr.ShareAudio, btnSz, md3.BtnText, false, false)
+								}
+								exportClicked = md3.IconButton(c, sc, "exp", md3.IconSave, tr.ExportAudio, btnSz, md3.BtnText, false, false)
+								deleteClicked = md3.IconButton(c, sc, "del", md3.IconClose, tr.RemoveTake, btnSz, md3.BtnText, false, false)
 							})
 						})
-						if exportClicked {
+						if shareClicked {
+							a.shareTake(tk)
+						} else if exportClicked {
 							a.exportTake(tk)
 						} else if deleteClicked {
 							if isActive {
@@ -455,16 +584,17 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 	})
 }
 
-func (a *App) viewLabeledSlider(c *ui.Context, sc md3.Scheme, key, label, valueText string, val *float64, lo, hi float64, centerZero bool) bool {
+func (a *App) viewLabeledSlider(c *ui.Context, sc md3.Scheme, key, label, valueText string, val *float64, lo, hi float64, centerZero, compact bool) bool {
 	changed := false
 	ui.Column(c.Key(key)).FillWidth().Gap(0).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(sc.OnSurface)
-			ui.Text(c, valueText).FontSize(11.5).FontWeight(600).TextColor(sc.OnSurfaceVariant)
+			ui.Text(c, label).FontSize(pickFloat(compact, 12.5, 12)).FontWeight(500).TextColor(sc.OnSurface)
+			ui.Text(c, valueText).FontSize(pickFloat(compact, 12, 11.5)).FontWeight(600).TextColor(sc.OnSurfaceVariant)
 		})
 		changed = md3.Slider(c, sc, "s", val, lo, hi, md3.SliderOpts{
 			Label:      label,
-			TrackH:     4,
+			TrackH:     pickFloat(compact, 5, 4),
+			HitH:       pickFloat(compact, 34, 0),
 			CenterZero: centerZero,
 		})
 	})
@@ -473,24 +603,41 @@ func (a *App) viewLabeledSlider(c *ui.Context, sc md3.Scheme, key, label, valueT
 
 // --- Page 2: Voices ---
 
-func (a *App) viewVoices(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
-	ui.Column(c).FillWidth().Gap(20).Children(func() {
-		ui.Row(c).FillWidth().Padding(18, 20).Radius(22).Background(sc.SurfaceContainerLow).
-			AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(14).Wrap().Children(func() {
-			ui.Column(c).Gap(3).Children(func() {
+func (a *App) viewVoices(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact bool, winW float32) {
+	ui.Column(c).FillWidth().Gap(pickFloat(compact, 14, 20)).Children(func() {
+		ui.Row(c).FillWidth().Padding(pickFloat(compact, 14, 18), pickFloat(compact, 16, 20)).Radius(22).Background(sc.SurfaceContainerLow).
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
+			ui.Column(c).Gap(3).Grow(1).MinWidth(pickFloat(compact, 220, 0)).Children(func() {
 				ui.Text(c, tr.LibraryTitle).FontSize(15).FontWeight(600).TextColor(sc.OnSurface)
 				dicState := tr.DicMissingLong
+				if isMobileOS() {
+					dicState = tr.DicMissingMobile
+				}
 				if a.dicOK {
 					dicState = fmt.Sprintf(tr.DicOKFmt, a.dicResolved)
 				}
-				ui.Text(c, dicState).FontSize(12).TextColor(sc.OnSurfaceVariant).MaxLines(1).Ellipsis("…")
+				t := ui.Text(c, dicState).FontSize(12).TextColor(sc.OnSurfaceVariant).Ellipsis("…")
+				if compact {
+					t.MaxLines(2)
+				} else {
+					t.MaxLines(1)
+				}
 			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 				if md3.Button(c, sc, "v-install", tr.InstallOVPK, md3.IconPlus, md3.BtnFilled, false) {
 					a.installOVPKDialog()
 				}
-				if md3.Button(c, sc, "v-dic", tr.ImportDic, md3.IconFolder, md3.BtnTonal, false) {
+				dicBtnLbl := tr.ImportDic
+				if isMobileOS() {
+					dicBtnLbl = tr.ImportDicMobile
+				}
+				if md3.Button(c, sc, "v-dic", dicBtnLbl, md3.IconFolder, md3.BtnTonal, false) {
 					a.installDicDialog()
+				}
+				if a.dicFileCount > 0 {
+					if md3.IconButton(c, sc, "v-dic-del", md3.IconTrash, tr.DeleteDic, 40, md3.BtnDangerTonal, false, a.synthesizing) {
+						a.deleteDicDialog()
+					}
 				}
 				if md3.IconButton(c, sc, "v-refresh", md3.IconRefresh, tr.Refresh, 40, md3.BtnOutlined, false, false) {
 					a.refreshVoices()
@@ -499,13 +646,33 @@ func (a *App) viewVoices(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			})
 		})
 
-		ui.Row(c).FillWidth().Gap(18).Wrap().Children(func() {
+		gridGap := float32(18)
+		cardW := float32(220)
+		imgH := float32(196)
+		if compact {
+			gridGap = 10
+			avail := winW - 28
+			if avail >= 310 {
+				cardW = float32(math.Floor(float64((avail - gridGap) / 2)))
+				imgH = max(cardW-24, 118)
+			} else {
+				cardW = 0
+				imgH = 160
+			}
+		}
+
+		ui.Row(c).FillWidth().Gap(gridGap).Wrap().Children(func() {
 			for i := range a.voices {
 				it := &a.voices[i]
 				active := i == a.selectedVB
 				card := ui.ButtonBase(c.Key(it.Info.Name)).
-					Width(220).Padding(12).Radius(22).
+					Padding(pickFloat(compact, 10, 12)).Radius(pickFloat(compact, 18, 22)).
 					Cursor(ui.CursorPointer).Label(it.Info.Name).FocusRing(false)
+				if cardW > 0 {
+					card.Width(cardW)
+				} else {
+					card.FillWidth()
+				}
 				if active {
 					card.Background(sc.PrimaryContainer.Mix(sc.SurfaceContainerLow, 0.35)).Border(2, sc.Primary)
 				} else {
@@ -515,9 +682,10 @@ func (a *App) viewVoices(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 					}
 					card.Background(bg)
 				}
+				var removeClicked bool
 				card.Children(func() {
-					ui.Column(c).FillWidth().Gap(10).Children(func() {
-						ui.Box(c).FillWidth().Height(196).Radius(16).Clip().Background(sc.SurfaceContainerHigh).Children(func() {
+					ui.Column(c).FillWidth().Gap(pickFloat(compact, 8, 10)).Children(func() {
+						ui.Box(c).FillWidth().Height(imgH).Radius(pickFloat(compact, 13, 16)).Clip().Background(sc.SurfaceContainerHigh).Children(func() {
 							if it.Avatar != nil {
 								ui.Image(c, it.Avatar).Fill().Fit(ui.Cover)
 							} else {
@@ -527,15 +695,22 @@ func (a *App) viewVoices(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 							}
 						})
 						ui.Column(c).FillWidth().Gap(3).PaddingX(2).Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-								ui.Text(c, it.Info.Name).FontSize(15).FontWeight(700).TextColor(sc.OnSurface)
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Children(func() {
+								ui.Text(c, it.Info.Name).FontSize(pickFloat(compact, 14, 15)).FontWeight(700).
+									TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…").Grow(1).MinWidth(0)
 								if active {
-									ui.Box(c).Padding(2, 7).Radius(8).Background(sc.Primary).Children(func() {
-										ui.Text(c, tr.Active).FontSize(10).FontWeight(700).TextColor(sc.OnPrimary)
+									ui.Box(c).Padding(2, 6).Radius(8).Background(sc.Primary).Shrink(0).Children(func() {
+										ui.Text(c, tr.Active).FontSize(9.5).FontWeight(700).TextColor(sc.OnPrimary)
 									})
 								}
 							})
-							ui.Text(c, displayAlias(it.Info)).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Children(func() {
+								ui.Text(c, displayAlias(it.Info)).FontSize(12).TextColor(sc.OnSurfaceVariant).
+									MaxLines(1).Ellipsis("…").Grow(1).MinWidth(0)
+								if it.Removable {
+									removeClicked = md3.IconButton(c, sc, "del-vb", md3.IconTrash, tr.DeleteVoice, pickFloat(compact, 28, 26), md3.BtnText, false, a.synthesizing)
+								}
+							})
 							if len(it.Info.Emotions) > 0 {
 								ui.Row(c).FillWidth().Gap(4).Wrap().Padding(4, 0, 0, 0).Children(func() {
 									for _, ek := range sortedEmotionKeys(it.Info.Emotions) {
@@ -548,7 +723,9 @@ func (a *App) viewVoices(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 						})
 					})
 				})
-				if card.Clicked() {
+				if removeClicked {
+					a.deleteVoiceDialog(*it)
+				} else if card.Clicked() {
 					a.selectVoice(i)
 					a.page = pageStudio
 				}
@@ -559,11 +736,11 @@ func (a *App) viewVoices(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 
 // --- Page 3: Custom User Dictionary ---
 
-func (a *App) viewDict(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
-	ui.Column(c).FillWidth().Gap(18).Children(func() {
-		ui.Row(c).FillWidth().Padding(18, 20).Radius(22).Background(sc.SurfaceContainerLow).
-			AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-			ui.Column(c).Gap(3).Grow(1).Children(func() {
+func (a *App) viewDict(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact bool) {
+	ui.Column(c).FillWidth().Gap(pickFloat(compact, 14, 18)).Children(func() {
+		ui.Row(c).FillWidth().Padding(pickFloat(compact, 14, 18), pickFloat(compact, 16, 20)).Radius(22).Background(sc.SurfaceContainerLow).
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
+			ui.Column(c).Gap(3).Grow(1).MinWidth(pickFloat(compact, 200, 0)).Children(func() {
 				ui.Text(c, tr.DictTitle).FontSize(15).FontWeight(600).TextColor(sc.OnSurface)
 				msg := a.dictMsg
 				if msg == "" {
@@ -571,7 +748,7 @@ func (a *App) viewDict(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 				}
 				ui.Text(c, msg).FontSize(12).TextColor(sc.OnSurfaceVariant).MaxLines(1).Ellipsis("…")
 			})
-			ui.Row(c).Gap(8).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 				if md3.Button(c, sc, "d-reload", tr.Reload, md3.IconRefresh, md3.BtnOutlined, false) {
 					a.loadUserDictRows()
 					a.showToast(tr.DictReloadToast)
@@ -583,49 +760,101 @@ func (a *App) viewDict(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 				if md3.Button(c, sc, "d-save", tr.SaveCSV, md3.IconSave, saveVar, false) {
 					a.saveUserDictRows()
 				}
-			})
-		})
-
-		ui.Column(c).FillWidth().Padding(18, 20).Radius(22).Background(sc.SurfaceContainerLow).Gap(10).Children(func() {
-			ui.Text(c, tr.AddEntry).FontSize(13.5).FontWeight(600).TextColor(sc.OnSurface)
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				a.styledInput(c, sc, "d-surf", &a.newSurface, tr.PlaceSurface, 1.3)
-				a.styledInput(c, sc, "d-read", &a.newReading, tr.PlaceReading, 1.4)
-				a.styledInput(c, sc, "d-acc", &a.newAccent, tr.PlaceAccent, 0.9)
-				a.styledInput(c, sc, "d-pos", &a.newPOS, tr.PlacePOS, 0.65)
-				canAdd := strings.TrimSpace(a.newSurface) != "" && strings.TrimSpace(a.newReading) != ""
-				if md3.Button(c, sc, "d-add", tr.Add, md3.IconPlus, md3.BtnFilled, !canAdd) {
-					pos := strings.TrimSpace(a.newPOS)
-					if pos == "" {
-						pos = "名詞"
+				if len(a.dictRows) > 0 {
+					if md3.IconButton(c, sc, "d-clear", md3.IconTrash, tr.ClearAll, 40, md3.BtnDangerTonal, false, false) {
+						a.dictRows = nil
+						a.dictDirty = true
 					}
-					a.dictRows = append(a.dictRows, dictRow{
-						Surface: strings.TrimSpace(a.newSurface),
-						Reading: strings.TrimSpace(a.newReading),
-						Accent:  strings.TrimSpace(a.newAccent),
-						POS:     pos,
-					})
-					a.newSurface, a.newReading, a.newAccent = "", "", ""
-					a.dictDirty = true
 				}
 			})
-			ui.Text(c, tr.DictHelp).FontSize(11.5).TextColor(sc.OnSurfaceVariant)
 		})
 
-		ui.Column(c).FillWidth().Padding(14, 18).Radius(22).Background(sc.SurfaceContainerLow).Gap(6).Children(func() {
-			ui.Row(c).FillWidth().Padding(4, 8, 8, 8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tr.ColSurface).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(1.3)
-				ui.Text(c, tr.ColReading).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(1.4)
-				ui.Text(c, tr.ColAccent).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(0.8)
-				ui.Text(c, tr.ColPOS).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(0.6)
-				ui.Box(c).Width(34)
+		addEntry := func() {
+			pos := strings.TrimSpace(a.newPOS)
+			if pos == "" {
+				pos = "名詞"
+			}
+			a.dictRows = append(a.dictRows, dictRow{
+				Surface: strings.TrimSpace(a.newSurface),
+				Reading: strings.TrimSpace(a.newReading),
+				Accent:  strings.TrimSpace(a.newAccent),
+				POS:     pos,
 			})
-			ui.Box(c).FillWidth().Height(1).Background(sc.OutlineVariant.Alpha(0.45))
+			a.newSurface, a.newReading, a.newAccent = "", "", ""
+			a.dictDirty = true
+		}
+
+		ui.Column(c).FillWidth().Padding(pickFloat(compact, 14, 18), pickFloat(compact, 16, 20)).Radius(22).Background(sc.SurfaceContainerLow).Gap(10).Children(func() {
+			ui.Text(c, tr.AddEntry).FontSize(13.5).FontWeight(600).TextColor(sc.OnSurface)
+			canAdd := strings.TrimSpace(a.newSurface) != "" && strings.TrimSpace(a.newReading) != ""
+			if compact {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						a.styledInput(c, sc, "d-surf", &a.newSurface, tr.PlaceSurface, 1)
+						a.styledInput(c, sc, "d-read", &a.newReading, tr.PlaceReading, 1.1)
+					})
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						a.styledInput(c, sc, "d-acc", &a.newAccent, tr.PlaceAccent, 1)
+						a.styledInput(c, sc, "d-pos", &a.newPOS, tr.PlacePOS, 0.8)
+						if md3.Button(c, sc, "d-add", tr.Add, md3.IconPlus, md3.BtnFilled, !canAdd) {
+							addEntry()
+						}
+					})
+				})
+			} else {
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					a.styledInput(c, sc, "d-surf", &a.newSurface, tr.PlaceSurface, 1.3)
+					a.styledInput(c, sc, "d-read", &a.newReading, tr.PlaceReading, 1.4)
+					a.styledInput(c, sc, "d-acc", &a.newAccent, tr.PlaceAccent, 0.9)
+					a.styledInput(c, sc, "d-pos", &a.newPOS, tr.PlacePOS, 0.65)
+					if md3.Button(c, sc, "d-add", tr.Add, md3.IconPlus, md3.BtnFilled, !canAdd) {
+						addEntry()
+					}
+				})
+			}
+			ui.Text(c, tr.DictHelp).FontSize(11.5).TextColor(sc.OnSurfaceVariant).LineHeight(1.35)
+		})
+
+		ui.Column(c).FillWidth().Padding(14, pickFloat(compact, 12, 18)).Radius(22).Background(sc.SurfaceContainerLow).Gap(6).Children(func() {
+			if !compact {
+				ui.Row(c).FillWidth().Padding(4, 8, 8, 8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tr.ColSurface).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(1.3)
+					ui.Text(c, tr.ColReading).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(1.4)
+					ui.Text(c, tr.ColAccent).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(0.8)
+					ui.Text(c, tr.ColPOS).FontSize(11).FontWeight(700).TextColor(sc.OnSurfaceVariant).Grow(0.6)
+					ui.Box(c).Width(34)
+				})
+				ui.Box(c).FillWidth().Height(1).Background(sc.OutlineVariant.Alpha(0.45))
+			}
 
 			if len(a.dictRows) == 0 {
 				ui.Box(c).FillWidth().Padding(24).Center().Children(func() {
 					ui.Text(c, tr.DictEmpty).FontSize(13).TextColor(sc.OnSurfaceVariant)
 				})
+			} else if compact {
+				for i, r := range a.dictRows {
+					acc := r.Accent
+					if acc == "" {
+						acc = tr.AutoAccent
+					}
+					ui.Row(c.Key(i)).FillWidth().Padding(10, 12).Radius(14).
+						Background(sc.SurfaceContainerLowest.Alpha(0.75)).AlignItems(ui.Center).Gap(10).Children(func() {
+						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+								ui.Text(c, r.Surface).FontSize(13.5).FontWeight(700).TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…")
+								ui.Text(c, r.Reading).FontSize(13).TextColor(sc.OnSurfaceVariant).MaxLines(1).Ellipsis("…").Grow(1).MinWidth(0)
+							})
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+								ui.Text(c, tr.ColAccent+": "+acc).FontSize(11.5).FontWeight(600).TextColor(sc.Primary)
+								ui.Text(c, "·  "+r.POS).FontSize(11.5).TextColor(sc.OnSurfaceVariant)
+							})
+						})
+						if md3.IconButton(c, sc, "rm", md3.IconTrash, tr.DeleteEntry, 36, md3.BtnText, false, false) {
+							a.dictRows = append(a.dictRows[:i], a.dictRows[i+1:]...)
+							a.dictDirty = true
+						}
+					})
+				}
 			} else {
 				for i, r := range a.dictRows {
 					ui.Row(c.Key(i)).FillWidth().Padding(8, 8).Radius(12).
@@ -651,30 +880,30 @@ func (a *App) viewDict(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 
 // --- Page 4: OpenAI-Compatible TTS API Server ---
 
-func (a *App) viewAPI(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
-	ui.Column(c).FillWidth().Gap(18).Children(func() {
+func (a *App) viewAPI(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact bool) {
+	ui.Column(c).FillWidth().Gap(pickFloat(compact, 14, 18)).Children(func() {
 		cardBg := sc.SurfaceContainerLow
 		if a.apiRunning {
 			cardBg = sc.TertiaryContainer.Mix(sc.SurfaceContainerLow, 0.55)
 		}
-		ui.Row(c).FillWidth().Padding(20, 22).Radius(22).Background(cardBg).
-			AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(14).Children(func() {
+		ui.Row(c).FillWidth().Padding(pickFloat(compact, 16, 20), pickFloat(compact, 16, 22)).Radius(22).Background(cardBg).
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(12).Grow(1).MinWidth(pickFloat(compact, 200, 0)).Children(func() {
 				dotCol := sc.Outline
 				if a.apiRunning {
 					dotCol = sc.Tertiary
 				}
-				ui.Box(c).Size(44, 44).Radius(22).Background(dotCol.Alpha(0.18)).Center().Children(func() {
-					ui.Icon(c, md3.IconAPI).Size(22, 22).TextColor(dotCol)
+				ui.Box(c).Size(42, 42).Radius(21).Background(dotCol.Alpha(0.18)).Center().Shrink(0).Children(func() {
+					ui.Icon(c, md3.IconAPI).Size(21, 21).TextColor(dotCol)
 				})
-				ui.Column(c).Gap(3).Children(func() {
+				ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
 					st := tr.ServerStopped
 					sub := tr.ServerStoppedSub
 					if a.apiRunning {
 						st = fmt.Sprintf(tr.ServerRunningFmt, a.apiAddr)
 						sub = tr.ServerRunningSub
 					}
-					ui.Text(c, st).FontSize(16).FontWeight(700).TextColor(sc.OnSurface)
+					ui.Text(c, st).FontSize(pickFloat(compact, 15, 16)).FontWeight(700).TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…")
 					ui.Text(c, sub).FontSize(12).TextColor(sc.OnSurfaceVariant)
 				})
 			})
@@ -689,23 +918,36 @@ func (a *App) viewAPI(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			}
 		})
 
-		ui.Column(c).FillWidth().Padding(20).Radius(22).Background(sc.SurfaceContainerLow).Gap(14).Children(func() {
+		ui.Column(c).FillWidth().Padding(pickFloat(compact, 16, 20)).Radius(22).Background(sc.SurfaceContainerLow).Gap(14).Children(func() {
 			ui.Text(c, tr.ServerSettings).FontSize(14.5).FontWeight(600).TextColor(sc.OnSurface)
-			ui.Row(c).FillWidth().Gap(12).Children(func() {
-				ui.Column(c).Grow(1).Gap(5).Children(func() {
+			renderFields := func() {
+				addrCol := ui.Column(c).Gap(5)
+				keyCol := ui.Column(c).Gap(5)
+				if compact {
+					addrCol.FillWidth()
+					keyCol.FillWidth()
+				} else {
+					addrCol.Grow(1)
+					keyCol.Grow(1)
+				}
+				addrCol.Children(func() {
 					ui.Text(c, tr.ListenAddr).FontSize(12).FontWeight(500).TextColor(sc.OnSurfaceVariant)
 					a.styledInput(c, sc, "api-addr", &a.apiAddr, "127.0.0.1:8080", 1)
 				})
-				ui.Column(c).Grow(1).Gap(5).Children(func() {
+				keyCol.Children(func() {
 					ui.Text(c, tr.BearerKey).FontSize(12).FontWeight(500).TextColor(sc.OnSurfaceVariant)
 					a.styledInput(c, sc, "api-key", &a.apiKey, tr.BearerPlace, 1)
 				})
-			})
+			}
+			if compact {
+				ui.Column(c).FillWidth().Gap(10).Children(renderFields)
+			} else {
+				ui.Row(c).FillWidth().Gap(12).Children(renderFields)
+			}
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
 				ui.Text(c, tr.DefaultRespFmt).FontSize(12).FontWeight(500).TextColor(sc.OnSurfaceVariant).Margin(0, 4, 0, 0)
 				for _, f := range []string{"mp3", "wav", "flac", "opus", "aac", "pcm"} {
-					needsFF := f == "mp3" || f == "opus" || f == "aac"
-					if md3.Chip(c, sc, "afmt-"+f, strings.ToUpper(f), a.apiDefFmt == f, false, needsFF && !a.hasFFmpeg) {
+					if md3.Chip(c, sc, "afmt-"+f, strings.ToUpper(f), a.apiDefFmt == f, false, !a.canEncodeFormat(f)) {
 						a.apiDefFmt = f
 					}
 				}
@@ -716,8 +958,8 @@ func (a *App) viewAPI(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			`curl -s http://%s/v1/audio/speech -H "Content-Type: application/json" -d '{"model":"tts-1","voice":"Jashinchan","input":"[happy=80]こんにちは、voiceweak！","response_format":"%s"}' -o speech.%s`,
 			a.apiAddr, a.apiDefFmt, a.apiDefFmt,
 		)
-		ui.Column(c).FillWidth().Padding(18, 20).Radius(22).Background(sc.SurfaceContainerLow).Gap(10).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		ui.Column(c).FillWidth().Padding(pickFloat(compact, 14, 18), pickFloat(compact, 16, 20)).Radius(22).Background(sc.SurfaceContainerLow).Gap(10).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Text(c, tr.QuickExample).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
 				if md3.Button(c, sc, "copy-curl", tr.CopyCurl, md3.IconCopy, md3.BtnTonal, false) {
 					c.WriteClipboard(curlCmd)
@@ -726,7 +968,7 @@ func (a *App) viewAPI(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			})
 			ui.Box(c).FillWidth().Padding(12, 14).Radius(14).Background(sc.SurfaceContainerLowest).
 				Border(1, sc.OutlineVariant.Alpha(0.55)).Children(func() {
-				ui.Text(c, curlCmd).FontSize(12).TextColor(sc.OnSurfaceVariant).LineHeight(1.45)
+				ui.Text(c, curlCmd).FontSize(pickFloat(compact, 11, 12)).TextColor(sc.OnSurfaceVariant).LineHeight(1.45)
 			})
 		})
 
@@ -762,57 +1004,85 @@ func (a *App) viewAPI(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 
 // --- Page 5: Settings ---
 
-func (a *App) viewSettings(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
-	ui.Column(c).FillWidth().Gap(18).Children(func() {
-		ui.Column(c).FillWidth().Padding(22, 24).Radius(24).Background(sc.SurfaceContainerLow).Gap(18).Children(func() {
+func (a *App) viewSettings(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact bool, winW float32) {
+	padV := pickFloat(compact, 16, 22)
+	padH := pickFloat(compact, 16, 24)
+	ui.Column(c).FillWidth().Gap(pickFloat(compact, 14, 18)).Children(func() {
+		ui.Column(c).FillWidth().Padding(padV, padH).Radius(24).Background(sc.SurfaceContainerLow).Gap(pickFloat(compact, 16, 18)).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 				ui.Icon(c, md3.IconPalette).Size(22, 22).TextColor(sc.Primary)
 				ui.Text(c, tr.Appearance).FontSize(18).FontWeight(700).TextColor(sc.OnSurface)
 			})
 
 			// Language segmented pill selector: Auto | 简体中文 | 日本語 | English
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, tr.Language).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
-					ui.Text(c, tr.LanguageDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
-				})
-				langIdx := 0
-				for i, opt := range i18n.AllOptions {
-					if a.langPref == opt {
-						langIdx = i
-						break
+			langIdx := 0
+			for i, opt := range i18n.AllOptions {
+				if a.langPref == opt {
+					langIdx = i
+					break
+				}
+			}
+			if compact {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					ui.Column(c).Gap(2).Children(func() {
+						ui.Text(c, tr.Language).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
+						ui.Text(c, tr.LanguageDesc).FontSize(12).TextColor(sc.OnSurfaceVariant)
+					})
+					if md3.SegmentedPillsCompact(c, sc, "lang-seg", tr.LangButtonLabels(), &langIdx) {
+						a.langPref = i18n.AllOptions[langIdx]
+						a.dictMsg = ""
 					}
-				}
-				if md3.SegmentedPills(c, sc, "lang-seg", tr.LangButtonLabels(), &langIdx) {
-					a.langPref = i18n.AllOptions[langIdx]
-					a.dictMsg = ""
-				}
-			})
+				})
+			} else {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
+					ui.Column(c).Gap(2).Children(func() {
+						ui.Text(c, tr.Language).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
+						ui.Text(c, tr.LanguageDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+					})
+					if md3.SegmentedPills(c, sc, "lang-seg", tr.LangButtonLabels(), &langIdx) {
+						a.langPref = i18n.AllOptions[langIdx]
+						a.dictMsg = ""
+					}
+				})
+			}
 
 			// Theme segmented pill bar: System | Light | Dark
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, tr.Theme).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
-					ui.Text(c, tr.ThemeDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+			modeIdx := 0
+			switch a.themeMode {
+			case md3.ModeLight:
+				modeIdx = 1
+			case md3.ModeDark:
+				modeIdx = 2
+			}
+			themeLabels := []string{tr.ThemeSystem, tr.ThemeLight, tr.ThemeDark}
+			if compact {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					ui.Column(c).Gap(2).Children(func() {
+						ui.Text(c, tr.Theme).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
+						ui.Text(c, tr.ThemeDesc).FontSize(12).TextColor(sc.OnSurfaceVariant)
+					})
+					if md3.SegmentedPillsCompact(c, sc, "theme-seg", themeLabels, &modeIdx) {
+						a.themeMode = []md3.ThemeMode{md3.ModeSystem, md3.ModeLight, md3.ModeDark}[modeIdx]
+					}
 				})
-				modeIdx := 0
-				switch a.themeMode {
-				case md3.ModeLight:
-					modeIdx = 1
-				case md3.ModeDark:
-					modeIdx = 2
-				}
-				if md3.SegmentedPills(c, sc, "theme-seg", []string{tr.ThemeSystem, tr.ThemeLight, tr.ThemeDark}, &modeIdx) {
-					a.themeMode = []md3.ThemeMode{md3.ModeSystem, md3.ModeLight, md3.ModeDark}[modeIdx]
-				}
-			})
+			} else {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
+					ui.Column(c).Gap(2).Children(func() {
+						ui.Text(c, tr.Theme).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
+						ui.Text(c, tr.ThemeDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+					})
+					if md3.SegmentedPills(c, sc, "theme-seg", themeLabels, &modeIdx) {
+						a.themeMode = []md3.ThemeMode{md3.ModeSystem, md3.ModeLight, md3.ModeDark}[modeIdx]
+					}
+				})
+			}
 
 			// Colour swatches + OKLCH hue bar.
 			ui.Column(c).FillWidth().Gap(12).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
 					ui.Column(c).Gap(2).Children(func() {
 						ui.Text(c, tr.Colour).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
-						ui.Text(c, tr.ColourDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+						ui.Text(c, tr.ColourDesc).FontSize(pickFloat(compact, 12, 12.5)).TextColor(sc.OnSurfaceVariant)
 					})
 					if a.colorFromAvatar {
 						ui.Box(c).Padding(4, 10).Radius(10).Background(sc.PrimaryContainer).Children(func() {
@@ -840,6 +1110,7 @@ func (a *App) viewSettings(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 					if md3.Slider(c, sc, "hue-bar", &dispHue, 0, 360, md3.SliderOpts{
 						Label:  tr.Hue,
 						TrackH: 14,
+						HitH:   pickFloat(compact, 36, 0),
 						Hue:    true,
 					}) {
 						a.colorFromAvatar = false
@@ -853,14 +1124,22 @@ func (a *App) viewSettings(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			ui.Column(c).FillWidth().Gap(10).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
 					ui.Text(c, tr.Palette).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
-					ui.Text(c, tr.PaletteDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+					ui.Text(c, tr.PaletteDesc).FontSize(pickFloat(compact, 12, 12.5)).TextColor(sc.OnSurfaceVariant)
 				})
 				seed := a.activeSeed()
-				ui.Row(c).FillWidth().Gap(10).Wrap().Children(func() {
+				pGap := pickFloat(compact, 8, 10)
+				pCardW := float32(148)
+				if compact {
+					inner := winW - 28 - padH*2
+					if inner >= 260 {
+						pCardW = float32(math.Floor(float64((inner - pGap) / 2)))
+					}
+				}
+				ui.Row(c).FillWidth().Gap(pGap).Wrap().Children(func() {
 					for _, meta := range md3.AllPaletteStyles {
 						t, sub := tr.PaletteText(string(meta.Style))
 						lm := md3.PaletteMeta{Style: meta.Style, Title: t, Subtitle: sub}
-						if md3.PaletteCard(c, sc, seed, lm, a.paletteStyle == meta.Style) {
+						if md3.PaletteCardWidth(c, sc, seed, lm, a.paletteStyle == meta.Style, pCardW) {
 							a.paletteStyle = meta.Style
 						}
 					}
@@ -870,54 +1149,98 @@ func (a *App) viewSettings(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 			ui.Box(c).FillWidth().Height(1).Background(sc.OutlineVariant.Alpha(0.45))
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Grow(1).Children(func() {
+				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 					ui.Text(c, tr.AvatarColorTitle).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
-					ui.Text(c, tr.AvatarColorDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+					ui.Text(c, tr.AvatarColorDesc).FontSize(pickFloat(compact, 12, 12.5)).TextColor(sc.OnSurfaceVariant)
 				})
 				md3.Switch(c, sc, "sw-avatar-col", &a.colorFromAvatar, tr.AvatarColorTitle)
 			})
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Grow(1).Children(func() {
+				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 					ui.Text(c, tr.WavyTitle).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
-					ui.Text(c, tr.WavyDesc).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+					ui.Text(c, tr.WavyDesc).FontSize(pickFloat(compact, 12, 12.5)).TextColor(sc.OnSurfaceVariant)
 				})
 				md3.Switch(c, sc, "sw-wavy", &a.wavyBar, tr.WavyTitle)
 			})
 
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Width(210).Children(func() {
-					ui.Text(c, tr.ScaleTitle).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
-					ui.Textf(c, "%d%%", int(math.Round(a.zoom*100))).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+			zPct := a.zoom * 100
+			if compact {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+						ui.Text(c, tr.ScaleTitle).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
+						ui.Textf(c, "%d%%", int(math.Round(a.zoom*100))).FontSize(12.5).FontWeight(600).TextColor(sc.OnSurfaceVariant)
+					})
+					if md3.Slider(c, sc, "sl-zoom", &zPct, 80, 140, md3.SliderOpts{Label: tr.ScaleTitle, TrackH: 5, HitH: 34}) {
+						a.zoom = math.Round(zPct/5) * 5 / 100.0
+					}
 				})
-				zPct := a.zoom * 100
-				if md3.Slider(c, sc, "sl-zoom", &zPct, 80, 140, md3.SliderOpts{Label: tr.ScaleTitle, TrackH: 5}) {
-					a.zoom = math.Round(zPct/5) * 5 / 100.0
-				}
-			})
+			} else {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
+					ui.Column(c).Gap(2).Width(210).Children(func() {
+						ui.Text(c, tr.ScaleTitle).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
+						ui.Textf(c, "%d%%", int(math.Round(a.zoom*100))).FontSize(12.5).TextColor(sc.OnSurfaceVariant)
+					})
+					if md3.Slider(c, sc, "sl-zoom", &zPct, 80, 140, md3.SliderOpts{Label: tr.ScaleTitle, TrackH: 5}) {
+						a.zoom = math.Round(zPct/5) * 5 / 100.0
+					}
+				})
+			}
 		})
 
-		ui.Column(c).FillWidth().Padding(20, 24).Radius(24).Background(sc.SurfaceContainerLow).Gap(12).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		ui.Column(c).FillWidth().Padding(padV, padH).Radius(24).Background(sc.SurfaceContainerLow).Gap(10).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
 				ui.Text(c, tr.PathsTitle).FontSize(16).FontWeight(700).TextColor(sc.OnSurface)
-				if md3.Button(c, sc, "cfg-save", tr.SaveConfig, md3.IconSave, md3.BtnFilled, false) {
-					a.saveConfigPrefs()
-				}
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					if a.configExists {
+						if md3.IconButton(c, sc, "cfg-del", md3.IconTrash, tr.DeleteConfig, 40, md3.BtnDangerTonal, false, false) {
+							a.deleteConfigDialog()
+						}
+					}
+					if md3.Button(c, sc, "cfg-save", tr.SaveConfig, md3.IconSave, md3.BtnFilled, false) {
+						a.saveConfigPrefs()
+					}
+				})
 			})
 			cfgPath := a.cfg.LoadedFrom
 			if cfgPath == "" {
 				cfgPath = syllafmt.DefaultConfigPath() + " " + tr.NotSavedYet
 			}
-			a.infoRow(c, sc, tr.ConfigFile, cfgPath)
-			a.infoRow(c, sc, tr.VoicesDir, a.cfg.VoicesDir)
-			a.infoRow(c, sc, tr.Dictionary, pickStr(a.dicOK, a.dicResolved, a.cfg.DicDir+" "+tr.MissingTag))
-			a.infoRow(c, sc, tr.UserDict, a.cfg.UserDic)
-			a.infoRow(c, sc, tr.FFmpeg, pickStr(a.hasFFmpeg, tr.FFmpegOK, tr.FFmpegMissing))
+			a.infoRow(c, sc, tr.ConfigFile, cfgPath, compact)
+			a.infoRow(c, sc, tr.VoicesDir, a.cfg.VoicesDir, compact)
+			a.infoRow(c, sc, tr.Dictionary, pickStr(a.dicOK, a.dicResolved, a.cfg.DicDir+" "+tr.MissingTag), compact)
+			a.infoRow(c, sc, tr.UserDict, a.cfg.UserDic, compact)
+			if isMobileOS() {
+				a.infoRow(c, sc, tr.Export, "Download/voiceweak/", compact)
+			}
+			encInfo := pickStr(a.hasFFmpeg, tr.FFmpegOK, tr.FFmpegMissing)
+			if !a.hasFFmpeg && isMobileOS() {
+				var nativeFmts []string
+				for _, f := range []string{"aac", "opus"} {
+					if syllafmt.HasCustomAudioEncoder(f) {
+						nativeFmts = append(nativeFmts, strings.ToUpper(f))
+					}
+				}
+				if len(nativeFmts) > 0 {
+					encInfo = "MP3 (built-in) · MediaCodec (" + strings.Join(nativeFmts, ", ") + ")"
+				} else {
+					encInfo = "MP3 (built-in)"
+				}
+			}
+			a.infoRow(c, sc, tr.FFmpeg, encInfo, compact)
 		})
 	})
 }
 
-func (a *App) infoRow(c *ui.Context, sc md3.Scheme, k, v string) {
+func (a *App) infoRow(c *ui.Context, sc md3.Scheme, k, v string, compact bool) {
+	if compact {
+		ui.Column(c.Key(k)).FillWidth().Padding(8, 12).Radius(12).Background(sc.SurfaceContainerLowest.Alpha(0.65)).
+			Gap(2).Children(func() {
+			ui.Text(c, k).FontSize(11).FontWeight(600).TextColor(sc.OnSurfaceVariant)
+			ui.Text(c, v).FontSize(12).TextColor(sc.OnSurface).MaxLines(2).Ellipsis("…")
+		})
+		return
+	}
 	ui.Row(c.Key(k)).FillWidth().Padding(7, 12).Radius(11).Background(sc.SurfaceContainerLowest.Alpha(0.65)).
 		AlignItems(ui.Center).Gap(14).Children(func() {
 		ui.Text(c, k).FontSize(12.5).FontWeight(600).TextColor(sc.OnSurfaceVariant).Width(108).Shrink(0)
@@ -926,13 +1249,105 @@ func (a *App) infoRow(c *ui.Context, sc md3.Scheme, k, v string) {
 }
 
 func (a *App) styledInput(c *ui.Context, sc md3.Scheme, key string, val *string, placeholder string, grow float32) {
-	ui.Box(c.Key(key)).Grow(grow).Height(38).Radius(12).
+	ui.Box(c.Key(key)).Grow(grow).MinWidth(0).Height(38).Radius(12).
 		Background(sc.SurfaceContainerLowest).Border(1, sc.OutlineVariant.Alpha(0.75)).
 		PaddingX(12).Center().Children(func() {
 		ui.TextInputBase(c.Key("in"), val).FillWidth().
 			FontSize(13).TextColor(sc.OnSurface).
 			Placeholder(placeholder).PlaceholderColor(sc.OnSurfaceVariant.Alpha(0.65)).
 			CaretColor(sc.Primary).FocusRing(false)
+	})
+}
+
+// --- Docked Compact Player Bar (Mobile / Narrow Widths) ---
+
+func (a *App) viewMobilePlayerBar(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
+	hasTake := a.activeTake != nil
+	barBg := sc.SurfaceContainerHigh.Mix(sc.Surface, 0.14)
+
+	ui.Box(c.Key("playerbar-mobile-wrap")).FillWidth().Shrink(0).Padding(4, 10, 6, 10).Children(func() {
+		ui.Box(c.Key("playerbar-mobile")).FillWidth().
+			Radius(20).Background(barBg).
+			Border(1, sc.OutlineVariant.Alpha(0.45)).
+			Shadow(0, 4, 14, -2, sc.Shadow).
+			Padding(8, 10, 6, 10).Children(func() {
+			ui.Column(c).FillWidth().Gap(3).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					if hasTake {
+						a.drawAvatar(c, sc, a.avatarForVoice(a.activeTake.VoiceName), a.activeTake.VoiceName, 36, 10)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							ui.Text(c, truncateRunes(a.activeTake.Text, 24)).FontSize(12.5).FontWeight(600).
+								TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…")
+							sub := a.activeTake.VoiceName
+							if a.activeTake.Emotion != "" {
+								sub += " · " + a.activeTake.Emotion
+							}
+							ui.Text(c, sub).FontSize(10.5).TextColor(sc.OnSurfaceVariant).MaxLines(1).Ellipsis("…")
+						})
+					} else if v := a.currentVoice(); v != nil {
+						a.drawAvatar(c, sc, v.Avatar, v.Info.Name, 36, 10)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							ui.Text(c, tr.ReadyToSynth).FontSize(12.5).FontWeight(600).TextColor(sc.OnSurface).MaxLines(1).Ellipsis("…")
+							ui.Text(c, v.Info.Name).FontSize(10.5).TextColor(sc.OnSurfaceVariant).MaxLines(1).Ellipsis("…")
+						})
+					} else {
+						ui.Box(c).Size(36, 36).Radius(10).Background(sc.SurfaceContainerHighest).Center().Shrink(0).Children(func() {
+							ui.Icon(c, md3.IconWave).Size(18, 18).TextColor(sc.OnSurfaceVariant)
+						})
+						ui.Text(c, tr.NoVoicebank).FontSize(12).TextColor(sc.OnSurfaceVariant).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+					}
+
+					if md3.IconButton(c, sc, "pb-replay", md3.IconReplay, tr.Replay, 30, md3.BtnText, false, !hasTake) {
+						a.replayTake()
+					}
+					playIcon := md3.IconPlay
+					playLbl := tr.Play
+					if a.playing {
+						playIcon = md3.IconPause
+						playLbl = tr.Pause
+					}
+					if md3.IconButton(c, sc, "pb-play", playIcon, playLbl, 36, md3.BtnFilled, a.playing, a.synthesizing) {
+						a.togglePlay()
+					}
+					if isMobileOS() {
+						if md3.IconButton(c, sc, "pb-share", md3.IconShare, tr.ShareAudio, 30, md3.BtnText, false, !hasTake) {
+							a.shareTake(a.activeTake)
+						}
+					}
+					if md3.IconButton(c, sc, "pb-save", md3.IconSave, tr.ExportAudio, 30, md3.BtnTonal, false, !hasTake) {
+						a.exportTake(a.activeTake)
+					}
+				})
+
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					var posDur, totDur time.Duration
+					if hasTake {
+						totDur = a.activeTake.Duration
+						posDur = time.Duration(a.seekFrac * float64(totDur))
+					}
+					ui.Text(c, formatDur(posDur)).FontSize(10).FontWeight(500).TextColor(sc.OnSurfaceVariant).Width(28).TextAlign(ui.End)
+
+					var sought bool
+					if hasTake && !a.wavyBar && len(a.activeTake.Peaks) > 0 {
+						sought = md3.WaveformScrubber(c, sc, "pb-wave", &a.seekFrac, a.activeTake.Peaks, a.playing, false, &a.seeking)
+					} else {
+						sought = md3.Slider(c, sc, "pb-seek", &a.seekFrac, 0, 1, md3.SliderOpts{
+							Label:    tr.Seek,
+							TrackH:   4,
+							HitH:     26,
+							Wavy:     a.wavyBar,
+							Waving:   a.playing,
+							Disabled: !hasTake,
+							Pressed:  &a.seeking,
+						})
+					}
+					if sought && hasTake {
+						a.seekToFrac(a.seekFrac)
+					}
+					ui.Text(c, formatDur(totDur)).FontSize(10).FontWeight(500).TextColor(sc.OnSurfaceVariant).Width(28)
+				})
+			})
+		})
 	})
 }
 
@@ -1055,6 +1470,13 @@ func (a *App) viewPlayerBar(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog) {
 }
 
 func pickStr(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
+}
+
+func pickFloat(cond bool, a, b float32) float32 {
 	if cond {
 		return a
 	}

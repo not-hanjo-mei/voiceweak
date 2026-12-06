@@ -1,0 +1,9 @@
+{
+  "mobile": {
+    "id": "voiceweak_downloads",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "DownloadsPlugin"
+    }
+  }
+}

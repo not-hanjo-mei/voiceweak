@@ -3,6 +3,7 @@ package gui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +44,8 @@ type voiceItem struct {
 	Avatar     *ui.Bitmap
 	AccentSeed ui.Color
 	HasSeed    bool
+	Removable  bool
+	SizeBytes  int64
 }
 
 type synthTake struct {
@@ -78,11 +82,15 @@ type App struct {
 	page        pageID
 	railExpand  bool
 	hasFFmpeg   bool
-	dicResolved string
-	dicOK       bool
+	dicResolved  string
+	dicOK        bool
+	dicFileCount int
+	dicFileBytes int64
+	configExists bool
 
 	// Appearance & localization (persisted in config.json)
 	langPref        i18n.Lang
+	sysLang         i18n.Lang
 	themeMode       md3.ThemeMode
 	paletteStyle    md3.PaletteStyle
 	manualSeed      ui.Color
@@ -90,6 +98,8 @@ type App struct {
 	colorFromAvatar bool
 	zoom            float64
 	wavyBar         bool
+	lastBgHex       string
+	lastBarDark     int
 
 	// Voicebanks
 	voices      []voiceItem
@@ -184,6 +194,7 @@ func newApp(cfg *syllafmt.Config, font string) *App {
 		colorFromAvatar: true,
 		zoom:            1.0,
 		wavyBar:         true,
+		lastBarDark:     -1,
 		script:          "こんにちは、voiceweakです！",
 		speed:           spd,
 		pitch:           float64(cfg.DefaultPitch),
@@ -200,6 +211,9 @@ func newApp(cfg *syllafmt.Config, font string) *App {
 	}
 	if hasFF {
 		a.apiDefFmt = "mp3"
+	}
+	if isMobileOS() {
+		a.themeMode = md3.ModeSystem
 	}
 	if cfg.GUI != nil {
 		switch md3.ThemeMode(cfg.GUI.ThemeMode) {
@@ -221,12 +235,102 @@ func newApp(cfg *syllafmt.Config, font string) *App {
 		}
 	}
 	a.hueDeg = md3.HueOf(a.manualSeed)
+	a.configExists = a.cfg.LoadedFrom != ""
 	a.refreshVoices()
 	a.loadUserDictRows()
 	return a
 }
 
+func isMobileOS() bool {
+	return runtime.GOOS == "android" || runtime.GOOS == "ios"
+}
+
+func (a *App) canEncodeFormat(format string) bool {
+	switch format {
+	case "wav", "flac", "pcm", "mp3":
+		return true
+	default:
+		return a.hasFFmpeg || syllafmt.HasCustomAudioEncoder(format)
+	}
+}
+
+func (a *App) initAndroidAudioEncoders() {
+	go func() {
+		var res struct {
+			Formats []string `json:"formats"`
+		}
+		if err := mygo.Native("voiceweak_downloads").Call(context.Background(), "supportedEncoders", nil, &res); err != nil {
+			log.Printf("android encoders: %v", err)
+			return
+		}
+		if len(res.Formats) == 0 {
+			return
+		}
+		syllafmt.RegisterAudioEncoder(res.Formats, encodeViaAndroidMediaCodec)
+		a.runOnUI(func() {}) // trigger UI rebuild so AAC/OPUS chips enable immediately
+	}()
+}
+
+func encodeViaAndroidMediaCodec(pcmS16LE []byte, sampleRate int, format string) ([]byte, error) {
+	tmpDir, err := os.MkdirTemp("", "voiceweak-enc-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+	srcPath := filepath.Join(tmpDir, "in.pcm")
+	dstPath := filepath.Join(tmpDir, "out."+format)
+	if err := os.WriteFile(srcPath, pcmS16LE, 0o600); err != nil {
+		return nil, err
+	}
+	if err := mygo.Native("voiceweak_downloads").Call(
+		context.Background(),
+		"encodeAudio",
+		map[string]any{
+			"src":        srcPath,
+			"dst":        dstPath,
+			"format":     format,
+			"sampleRate": sampleRate,
+		},
+		nil,
+	); err != nil {
+		return nil, fmt.Errorf("android MediaCodec (%s): %w", format, err)
+	}
+	return os.ReadFile(dstPath)
+}
+
+func (a *App) syncWindowChrome(sc md3.Scheme, compact bool) {
+	if a.win == nil {
+		return
+	}
+	bg := sc.SurfaceContainerLow
+	if compact {
+		bg = sc.Surface
+	}
+	hex := md3.ToHex(bg)
+	if hex != a.lastBgHex {
+		a.lastBgHex = hex
+		_ = a.win.SetBackgroundColor(hex)
+	}
+	if isMobileOS() {
+		want := 0
+		if sc.Dark {
+			want = 1
+		}
+		if want != a.lastBarDark {
+			a.lastBarDark = want
+			if sc.Dark {
+				mygo.SystemBars.SetStyle(mygo.BarStyleLight)
+			} else {
+				mygo.SystemBars.SetStyle(mygo.BarStyleDark)
+			}
+		}
+	}
+}
+
 func (a *App) tr() *i18n.Catalog {
+	if a.langPref == i18n.Auto && a.sysLang != "" && a.sysLang != i18n.Auto {
+		return i18n.Get(a.sysLang)
+	}
 	return i18n.Get(a.langPref)
 }
 
@@ -275,11 +379,20 @@ func (a *App) refreshVoices() {
 			a.dicResolved = abs
 		}
 	}
+	a.dicFileCount, a.dicFileBytes = syllafmt.DicDirStats(a.cfg.DicDir)
 	infos := syllafmt.ListVoicebanksWithDic(a.cfg.VoicesDir, a.cfg.StorageDir, a.dicResolved)
 
 	items := make([]voiceItem, 0, len(infos))
 	for _, info := range infos {
-		it := voiceItem{Info: info}
+		it := voiceItem{
+			Info:      info,
+			Removable: syllafmt.IsManagedOVPK(info.Path, a.cfg.VoicesDir),
+		}
+		if it.Removable {
+			if fi, serr := os.Stat(info.Path); serr == nil {
+				it.SizeBytes = fi.Size()
+			}
+		}
 		if raw, err := syllafmt.LoadVoicebankAvatar(info); err == nil && len(raw) > 0 {
 			if bmp, berr := ui.DecodeBitmapScaled(raw, 256); berr == nil {
 				it.Avatar = bmp
@@ -696,6 +809,74 @@ func (a *App) exportTake(tk *synthTake) {
 		defPath = filepath.Join(a.cfg.OutputDir, defName)
 	}
 	go func() {
+		if isMobileOS() {
+			ts := tk.CreatedAt
+			if ts.IsZero() {
+				ts = time.Now()
+			}
+			mobileName := fmt.Sprintf("voiceweak_%s_%02d.%s", ts.Format("20060102_150405"), tk.ID, fmtName)
+			data, mimeType, encErr := syllafmt.EncodeAudio(tk.PCM, tk.SampleRate, fmtName)
+			if encErr != nil {
+				a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().ExportFailedFmt, encErr.Error())) })
+				return
+			}
+			tmpDir, merr := os.MkdirTemp("", "voiceweak-export-*")
+			if merr != nil {
+				a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().WriteFailedFmt, merr.Error())) })
+				return
+			}
+			defer os.RemoveAll(tmpDir)
+			tmpPath := filepath.Join(tmpDir, mobileName)
+			if werr := os.WriteFile(tmpPath, data, 0o644); werr != nil {
+				a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().WriteFailedFmt, werr.Error())) })
+				return
+			}
+			if runtime.GOOS == "android" {
+				var res struct {
+					Display string `json:"display"`
+					URI     string `json:"uri"`
+				}
+				perr := mygo.Native("voiceweak_downloads").Call(
+					context.Background(),
+					"saveToDownloads",
+					map[string]string{
+						"src":    tmpPath,
+						"name":   mobileName,
+						"mime":   mimeType,
+						"subdir": "voiceweak",
+					},
+					&res,
+				)
+				if perr == nil {
+					shown := res.Display
+					if shown == "" {
+						shown = "Download/voiceweak/" + mobileName
+					}
+					a.runOnUI(func() {
+						a.showToast(fmt.Sprintf(a.tr().SavedFileFmt, shown, formatBytes(len(data))))
+					})
+					return
+				}
+				// On Android 8-9 (API < 29) fall back to the system SAF save picker.
+				var ne *mygo.NativeError
+				if !isLegacyAPIError(perr, &ne) {
+					a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().WriteFailedFmt, perr.Error())) })
+					return
+				}
+			}
+			saved, err := mygo.Dialog.SaveCopy(tmpPath, mobileName)
+			if err != nil {
+				a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().WriteFailedFmt, err.Error())) })
+				return
+			}
+			if saved == "" {
+				return
+			}
+			a.runOnUI(func() {
+				a.showToast(fmt.Sprintf(a.tr().SavedFileFmt, mobileName, formatBytes(len(data))))
+			})
+			return
+		}
 		dst, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      a.win,
 			Title:       tr.DlgExportTitle,
@@ -728,6 +909,64 @@ func (a *App) exportTake(tk *synthTake) {
 	}()
 }
 
+func (a *App) shareTake(tk *synthTake) {
+	tr := a.tr()
+	if tk == nil || len(tk.PCM) == 0 {
+		a.showToast(tr.ErrNoTakeExport)
+		return
+	}
+	fmtName := a.format
+	if fmtName == "" {
+		fmtName = "wav"
+	}
+	defName := fmt.Sprintf("voiceweak_%02d.%s", tk.ID, fmtName)
+	go func() {
+		data, _, encErr := syllafmt.EncodeAudio(tk.PCM, tk.SampleRate, fmtName)
+		if encErr != nil {
+			a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().ExportFailedFmt, encErr.Error())) })
+			return
+		}
+		shareDir := filepath.Join(os.TempDir(), "voiceweak-share")
+		_ = os.RemoveAll(shareDir)
+		if merr := os.MkdirAll(shareDir, 0o755); merr != nil {
+			a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().WriteFailedFmt, merr.Error())) })
+			return
+		}
+		tmpPath := filepath.Join(shareDir, defName)
+		if werr := os.WriteFile(tmpPath, data, 0o644); werr != nil {
+			a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().WriteFailedFmt, werr.Error())) })
+			return
+		}
+		if serr := mygo.Share(mygo.ShareOptions{Files: []string{tmpPath}}); serr != nil {
+			a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().ExportFailedFmt, serr.Error())) })
+		}
+	}()
+}
+
+func isLegacyAPIError(err error, out **mygo.NativeError) bool {
+	if errors.Is(err, errors.ErrUnsupported) {
+		return true
+	}
+	if errors.As(err, out) && *out != nil {
+		return (*out).Code == "LegacyAPI" || (*out).Code == "NoPlugin"
+	}
+	return false
+}
+
+func cleanupPickedPaths(paths []string) {
+	if !isMobileOS() {
+		return
+	}
+	parents := map[string]struct{}{}
+	for _, p := range paths {
+		_ = os.Remove(p)
+		parents[filepath.Dir(p)] = struct{}{}
+	}
+	for d := range parents {
+		_ = os.Remove(d) // removes only if empty (e.g. cacheDir/picked/<ns>)
+	}
+}
+
 func (a *App) installOVPKDialog() {
 	title := a.tr().DlgInstallTitle
 	go func() {
@@ -739,9 +978,14 @@ func (a *App) installOVPKDialog() {
 				{Name: "OVPK Voicebank", Extensions: []string{"ovpk"}},
 			},
 		})
-		if err != nil || len(paths) == 0 {
+		if err != nil {
+			a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().InstallFailedFmt, err.Error())) })
 			return
 		}
+		if len(paths) == 0 {
+			return
+		}
+		defer cleanupPickedPaths(paths)
 		var names []string
 		for _, p := range paths {
 			nm, _, ierr := syllafmt.InstallOVPKFile(p, a.cfg.VoicesDir)
@@ -759,11 +1003,44 @@ func (a *App) installOVPKDialog() {
 }
 
 func (a *App) installDicDialog() {
-	title := a.tr().DlgDicTitle
+	tr := a.tr()
 	go func() {
+		if isMobileOS() {
+			// On Android, ACTION_OPEN_DOCUMENT_TREE returns a tree URI that the
+			// host's file copier cannot stream; use multi-file picking so users
+			// can select either a dic.zip archive or the dictionary files directly.
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent:   a.win,
+				Title:    tr.DlgDicMobileTitle,
+				Multiple: true,
+			})
+			if err != nil {
+				a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().ImportFailedFmt, err.Error())) })
+				return
+			}
+			if len(paths) == 0 {
+				return
+			}
+			defer cleanupPickedPaths(paths)
+			copied, ierr := syllafmt.InstallDicFromFiles(paths, a.cfg.DicDir)
+			if ierr != nil {
+				a.runOnUI(func() {
+					if len(copied) > 0 {
+						a.refreshVoices()
+					}
+					a.showToast(fmt.Sprintf(a.tr().ImportFailedFmt, ierr.Error()))
+				})
+				return
+			}
+			a.runOnUI(func() {
+				a.refreshVoices()
+				a.showToast(fmt.Sprintf(a.tr().ImportedDicFmt, len(copied)))
+			})
+			return
+		}
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    a.win,
-			Title:     title,
+			Title:     tr.DlgDicTitle,
 			Directory: true,
 		})
 		if err != nil || len(paths) == 0 {
@@ -777,6 +1054,105 @@ func (a *App) installDicDialog() {
 		a.runOnUI(func() {
 			a.refreshVoices()
 			a.showToast(fmt.Sprintf(a.tr().ImportedDicFmt, len(copied)))
+		})
+	}()
+}
+
+func (a *App) deleteVoiceDialog(it voiceItem) {
+	if !it.Removable || a.synthesizing {
+		return
+	}
+	tr := a.tr()
+	sz := formatBytes64(it.SizeBytes)
+	go func() {
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:             a.win,
+			Type:               mygo.MessageWarning,
+			Title:              tr.DeleteVoice,
+			Message:            fmt.Sprintf(tr.ConfirmDelVBFmt, it.Info.Name, sz),
+			Buttons:            []string{tr.DeleteBtn, tr.CancelBtn},
+			DefaultButton:      1,
+			CancelButton:       1,
+			DestructiveButtons: []int{0},
+		})
+		if err != nil || res.Button != 0 {
+			return
+		}
+		if derr := syllafmt.RemoveOVPKFile(it.Info.Path, a.cfg.VoicesDir); derr != nil {
+			a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().DeleteFailedFmt, derr.Error())) })
+			return
+		}
+		a.runOnUI(func() {
+			a.refreshVoices()
+			a.showToast(fmt.Sprintf(a.tr().DeletedVBFmt, it.Info.Name))
+		})
+	}()
+}
+
+func (a *App) deleteDicDialog() {
+	if a.dicFileCount == 0 || a.synthesizing {
+		return
+	}
+	tr := a.tr()
+	dicDir := a.cfg.DicDir
+	cnt, total := a.dicFileCount, a.dicFileBytes
+	go func() {
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:             a.win,
+			Type:               mygo.MessageWarning,
+			Title:              tr.DeleteDic,
+			Message:            fmt.Sprintf(tr.ConfirmDelDicFmt, cnt, formatBytes64(total), dicDir),
+			Buttons:            []string{tr.DeleteBtn, tr.CancelBtn},
+			DefaultButton:      1,
+			CancelButton:       1,
+			DestructiveButtons: []int{0},
+		})
+		if err != nil || res.Button != 0 {
+			return
+		}
+		removed, derr := syllafmt.RemoveDicFiles(dicDir)
+		if derr != nil {
+			a.runOnUI(func() {
+				a.refreshVoices()
+				a.showToast(fmt.Sprintf(a.tr().DeleteFailedFmt, derr.Error()))
+			})
+			return
+		}
+		a.runOnUI(func() {
+			a.refreshVoices()
+			a.showToast(fmt.Sprintf(a.tr().DeletedDicFmt, removed))
+		})
+	}()
+}
+
+func (a *App) deleteConfigDialog() {
+	target := a.cfg.LoadedFrom
+	if target == "" {
+		return
+	}
+	tr := a.tr()
+	go func() {
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:             a.win,
+			Type:               mygo.MessageWarning,
+			Title:              tr.DeleteConfig,
+			Message:            fmt.Sprintf(tr.ConfirmDelCfgFmt, target),
+			Buttons:            []string{tr.DeleteBtn, tr.CancelBtn},
+			DefaultButton:      1,
+			CancelButton:       1,
+			DestructiveButtons: []int{0},
+		})
+		if err != nil || res.Button != 0 {
+			return
+		}
+		if derr := os.Remove(target); derr != nil && !os.IsNotExist(derr) {
+			a.runOnUI(func() { a.showToast(fmt.Sprintf(a.tr().DeleteFailedFmt, derr.Error())) })
+			return
+		}
+		a.runOnUI(func() {
+			a.cfg.LoadedFrom = ""
+			a.configExists = false
+			a.showToast(a.tr().DeletedCfgToast)
 		})
 	}()
 }
@@ -880,6 +1256,7 @@ func (a *App) saveConfigPrefs() {
 		return
 	}
 	a.cfg.LoadedFrom = dst
+	a.configExists = true
 	a.showToast(fmt.Sprintf(a.tr().ConfigSavedFmt, filepath.Base(dst)))
 }
 
@@ -1033,7 +1410,13 @@ func formatDur(d time.Duration) string {
 }
 
 func formatBytes(n int) string {
+	return formatBytes64(int64(n))
+}
+
+func formatBytes64(n int64) string {
 	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
 	case n >= 1<<20:
 		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	case n >= 1<<10:
