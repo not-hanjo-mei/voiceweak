@@ -329,3 +329,67 @@ func TestInstallOVPKAndOpenAIServer(t *testing.T) {
 	}
 	t.Logf("OpenAI API /v1/audio/speech flac ok: %d bytes, voice=%s", body.Len(), resp.Header.Get("X-Voiceweak-Voice"))
 }
+
+func TestRegisterAudioEncoderHook(t *testing.T) {
+	defer RegisterAudioEncoder([]string{"aac", "opus"}, nil)
+	if HasCustomAudioEncoder("aac") {
+		t.Fatalf("unexpected pre-registered custom encoder")
+	}
+	RegisterAudioEncoder([]string{"aac", "opus"}, func(pcm []byte, sr int, fmtName string) ([]byte, error) {
+		if sr != 48000 || len(pcm) != 4 {
+			t.Errorf("unexpected args sr=%d len=%d", sr, len(pcm))
+		}
+		return []byte("MOCK-" + fmtName), nil
+	})
+	if !HasCustomAudioEncoder("aac") || !CanEncodeFormat("opus") {
+		t.Fatalf("expected custom encoders to report available")
+	}
+	if !HasFFmpeg() {
+		out, ct, err := EncodeAudio([]float32{0.0, 0.5}, 48000, "aac")
+		if err != nil || string(out) != "MOCK-aac" || ct != "audio/aac" {
+			t.Fatalf("EncodeAudio custom: out=%q ct=%q err=%v", out, ct, err)
+		}
+	}
+}
+
+func TestWriteMP3Mono16RoundTrip(t *testing.T) {
+	// Non-multiple of 1152 samples (0.52s @ 48 kHz sine tone @ 440 Hz).
+	const sr = 48000
+	n := 25000
+	pcm := make([]float32, n)
+	for i := range pcm {
+		pcm[i] = 0.5 * float32(math.Sin(2*math.Pi*440*float64(i)/sr))
+	}
+	mp3Bytes, err := writeMP3Mono16(pcm, sr)
+	if err != nil {
+		t.Fatalf("writeMP3Mono16: %v", err)
+	}
+	// MPEG-1 Layer III frame sync: 0xFF 0xFB (or 0xFA with CRC).
+	if len(mp3Bytes) < 4000 || mp3Bytes[0] != 0xFF || (mp3Bytes[1]&0xE0) != 0xE0 {
+		t.Fatalf("invalid MP3 header len=%d head=%x", len(mp3Bytes), mp3Bytes[:min(4, len(mp3Bytes))])
+	}
+	if !CanEncodeFormat("mp3") {
+		t.Fatalf("CanEncodeFormat(mp3) must be true even without ffmpeg")
+	}
+	if ff, err := exec.LookPath("ffmpeg"); err == nil {
+		cmd := exec.Command(ff, "-v", "error", "-f", "mp3", "-i", "pipe:0", "-f", "s16le", "-ac", "1", "-ar", "48000", "pipe:1")
+		cmd.Stdin = bytes.NewReader(mp3Bytes)
+		decoded, derr := cmd.Output()
+		if derr != nil {
+			t.Fatalf("ffmpeg failed to decode pure-Go MP3: %v", derr)
+		}
+		gotSamples := len(decoded) / 2
+		if gotSamples < n {
+			t.Fatalf("decoded MP3 too short: got %d samples, want >= %d", gotSamples, n)
+		}
+		var sumSq float64
+		for i := 2000; i < n-2000; i++ {
+			v := float64(int16(binary.LittleEndian.Uint16(decoded[i*2:]))) / 32768.0
+			sumSq += v * v
+		}
+		rms := math.Sqrt(sumSq / float64(n-4000))
+		if rms < 0.28 || rms > 0.42 {
+			t.Fatalf("decoded MP3 440Hz sine RMS=%.4f (expected ~0.353)", rms)
+		}
+	}
+}

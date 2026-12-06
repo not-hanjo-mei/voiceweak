@@ -549,7 +549,7 @@ func (m *model) cycleFormat(cur string, dir int) string {
 	for step := 1; step <= len(formatsOrder); step++ {
 		ni := (idx + dir*step + len(formatsOrder)*4) % len(formatsOrder)
 		cand := formatsOrder[ni]
-		if (cand == "mp3" || cand == "opus" || cand == "aac") && !m.hasFFmpeg {
+		if (cand == "opus" || cand == "aac") && !m.hasFFmpeg {
 			continue
 		}
 		return cand
@@ -1569,7 +1569,7 @@ func (m model) renderStudio(p tuiPalette, tr *i18n.Catalog, w, h int) string {
 
 	var fmtChips []string
 	for _, f := range formatsOrder {
-		dis := (f == "mp3" || f == "opus" || f == "aac") && !m.hasFFmpeg
+		dis := (f == "opus" || f == "aac") && !m.hasFFmpeg
 		st := lipgloss.NewStyle().Padding(0, 1).Foreground(p.muted).Background(p.cardAlt)
 		if m.format == f {
 			st = lipgloss.NewStyle().Padding(0, 1).Bold(true).Foreground(p.onPrimary).Background(p.primary)
@@ -2425,7 +2425,7 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, m.outInput.Focus()
 	case strings.HasPrefix(z.id, "fmt:"):
 		f := strings.TrimPrefix(z.id, "fmt:")
-		if !((f == "mp3" || f == "opus" || f == "aac") && !m.hasFFmpeg) {
+		if !((f == "opus" || f == "aac") && !m.hasFFmpeg) {
 			m.format = f
 			m.syncOutExt()
 		}
@@ -2514,7 +2514,7 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case strings.HasPrefix(z.id, "set:fmt:"):
 		if idx, err := strconv.Atoi(strings.TrimPrefix(z.id, "set:fmt:")); err == nil && idx >= 0 && idx < len(formatsOrder) {
 			f := formatsOrder[idx]
-			if !((f == "mp3" || f == "opus" || f == "aac") && !m.hasFFmpeg) {
+			if !((f == "opus" || f == "aac") && !m.hasFFmpeg) {
 				m.setCursor = 2
 				m.format = f
 				m.syncOutExt()

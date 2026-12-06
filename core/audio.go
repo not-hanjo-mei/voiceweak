@@ -1,8 +1,8 @@
 package syllafmt
 
 // audio.go — multi-format audio encoder for CLI and OpenAI-compatible TTS API.
-//   - Built-in pure Go (zero CGO, zero external binary): wav, flac, pcm
-//   - Lossy codecs via optional system ffmpeg on PATH: mp3, opus, ogg, aac
+//   - Built-in pure Go (zero CGO, zero external binary): wav, flac, pcm, mp3 (shine-mp3 fallback)
+//   - Optional system ffmpeg on PATH (or platform encoder such as Android MediaCodec): mp3 (preferred LAME), opus, ogg, aac
 
 import (
 	"bytes"
@@ -14,7 +14,68 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"github.com/braheezy/shine-mp3/pkg/mp3"
 )
+
+// AudioEncoderFunc encodes mono 16-bit little-endian PCM into a normalized
+// audio format (e.g. "aac", "opus", "ogg", "mp3").
+type AudioEncoderFunc func(pcmS16LE []byte, sampleRate int, format string) ([]byte, error)
+
+var (
+	customEncMu sync.RWMutex
+	customEncs  = map[string]AudioEncoderFunc{}
+)
+
+// RegisterAudioEncoder installs a platform-native encoder callback (such as
+// Android MediaCodec) for the given format names when ffmpeg is absent.
+func RegisterAudioEncoder(formats []string, fn AudioEncoderFunc) {
+	customEncMu.Lock()
+	defer customEncMu.Unlock()
+	for _, raw := range formats {
+		norm, err := NormalizeAudioFormat(raw)
+		if err != nil {
+			continue
+		}
+		if fn == nil {
+			delete(customEncs, norm)
+		} else {
+			customEncs[norm] = fn
+		}
+	}
+}
+
+func lookupCustomAudioEncoder(norm string) AudioEncoderFunc {
+	customEncMu.RLock()
+	defer customEncMu.RUnlock()
+	return customEncs[norm]
+}
+
+// HasCustomAudioEncoder reports whether a platform-native encoder callback is
+// registered for format.
+func HasCustomAudioEncoder(format string) bool {
+	norm, err := NormalizeAudioFormat(format)
+	if err != nil {
+		return false
+	}
+	return lookupCustomAudioEncoder(norm) != nil
+}
+
+// CanEncodeFormat reports whether format can be encoded right now via built-in
+// pure Go, a registered platform encoder, or ffmpeg on PATH.
+func CanEncodeFormat(format string) bool {
+	norm, err := NormalizeAudioFormat(format)
+	if err != nil {
+		return false
+	}
+	switch norm {
+	case "wav", "flac", "pcm", "mp3":
+		return true
+	default:
+		return lookupCustomAudioEncoder(norm) != nil || HasFFmpeg()
+	}
+}
 
 // SupportedAudioFormats lists every accepted output audio format identifier.
 var SupportedAudioFormats = []string{"wav", "flac", "pcm", "mp3", "opus", "ogg", "aac"}
@@ -96,7 +157,33 @@ func EncodeAudio(samples []float32, sampleRate int, format string) ([]byte, stri
 		return writeRawPCMMono16LE(samples), AudioContentType(norm), nil
 	case "flac":
 		return writeFLACMono16(samples, sampleRate), AudioContentType(norm), nil
-	case "mp3", "opus", "ogg", "aac":
+	case "mp3":
+		if HasFFmpeg() {
+			data, err := encodeViaFFmpeg(samples, sampleRate, norm)
+			if err == nil {
+				return data, AudioContentType(norm), nil
+			}
+		}
+		if fn := lookupCustomAudioEncoder(norm); fn != nil {
+			data, err := fn(writeRawPCMMono16LE(samples), sampleRate, norm)
+			if err != nil {
+				return nil, "", err
+			}
+			return data, AudioContentType(norm), nil
+		}
+		data, err := writeMP3Mono16(samples, sampleRate)
+		if err != nil {
+			return nil, "", err
+		}
+		return data, AudioContentType(norm), nil
+	case "opus", "ogg", "aac":
+		if fn := lookupCustomAudioEncoder(norm); fn != nil && !HasFFmpeg() {
+			data, err := fn(writeRawPCMMono16LE(samples), sampleRate, norm)
+			if err != nil {
+				return nil, "", err
+			}
+			return data, AudioContentType(norm), nil
+		}
 		data, err := encodeViaFFmpeg(samples, sampleRate, norm)
 		if err != nil {
 			return nil, "", err
@@ -132,6 +219,43 @@ func writeRawPCMMono16LE(samples []float32) []byte {
 		binary.LittleEndian.PutUint16(buf[i*2:], uint16(floatToInt16(s)))
 	}
 	return buf
+}
+
+// writeMP3Mono16 encodes mono float32 PCM into a 128 kbps CBR MPEG Layer-III
+// bitstream in pure Go using shine-mp3.
+//
+// Two upstream quirks in shine-mp3 v0.2.0 require working around:
+//  1. NewEncoder(sr, 1) sets MPEG-1 mono sideInfoLen to 4+9 instead of 4+17,
+//     producing frames 8 bytes too long; duplicating mono to stereo (L==R)
+//     uses the correct 4+32 MPEG-1 stereo sideInfoLen.
+//  2. Encoder.Write slices data[i:i+samplesPerPass] instead of multiplying by
+//     channels; calling EncodeBufferInterleaved frame-by-frame avoids clipping.
+func writeMP3Mono16(samples []float32, sampleRate int) ([]byte, error) {
+	if _, err := mp3.CheckConfig(sampleRate, 128); err != nil {
+		return nil, fmt.Errorf("mp3 encoder: %w", err)
+	}
+	const frame = mp3.SHINE_MAX_SAMPLES
+	paddedLen := ((len(samples) + frame - 1) / frame) * frame
+	if paddedLen == 0 {
+		paddedLen = frame
+	}
+	// One extra silent frame flushes encoder delay samples cleanly.
+	totalFrames := paddedLen + frame
+	stereo := make([]int16, totalFrames*2)
+	for i, s := range samples {
+		v := floatToInt16(s)
+		stereo[i*2] = v
+		stereo[i*2+1] = v
+	}
+	enc := mp3.NewEncoder(sampleRate, 2)
+	var out bytes.Buffer
+	out.Grow(totalFrames / 3)
+	step := frame * 2
+	for i := 0; i < len(stereo); i += step {
+		chunk, written := enc.EncodeBufferInterleaved(stereo[i : i+step])
+		out.Write(chunk[:written])
+	}
+	return out.Bytes(), nil
 }
 
 func encodeViaFFmpeg(samples []float32, sampleRate int, format string) ([]byte, error) {

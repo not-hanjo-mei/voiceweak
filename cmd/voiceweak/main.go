@@ -461,7 +461,7 @@ func runConfig(args []string) error {
 	fmt.Printf("russian_katakana:  %v\n", opts.RussianKatakana)
 	fmt.Printf("inline_tags:       %v\n", opts.InlineTags)
 	fmt.Printf("zh_approx:         %v\n", opts.ZhApprox)
-	fmt.Printf("ffmpeg:            %v (built-in: wav, flac, pcm; via ffmpeg: mp3, opus, ogg, aac)\n", syllafmt.HasFFmpeg())
+	fmt.Printf("ffmpeg:            %v (built-in: wav, flac, pcm, mp3; via ffmpeg: opus, ogg, aac)\n", syllafmt.HasFFmpeg())
 	return nil
 }
 
