@@ -1,5 +1,6 @@
 // Package i18n provides shared, compile-time-checked UI localization
-// (Simplified Chinese, Japanese, English) for both voiceweak's TUI and GUI.
+// (Simplified Chinese, Traditional Chinese, Japanese, English) for both
+// voiceweak's TUI and GUI.
 package i18n
 
 import (
@@ -7,26 +8,55 @@ import (
 	"strings"
 )
 
-// Lang is a configured language preference ("auto", "zh", "ja", "en").
+// Lang is a configured language preference ("auto", "zh", "zh-TW", "ja", "en").
 type Lang string
 
 const (
 	Auto Lang = "auto"
 	ZH   Lang = "zh"
+	ZHT  Lang = "zh-TW"
 	JA   Lang = "ja"
 	EN   Lang = "en"
 )
 
 // AllOptions lists selectable language preferences in UI order.
-var AllOptions = []Lang{Auto, ZH, JA, EN}
+var AllOptions = []Lang{Auto, ZH, ZHT, JA, EN}
 
-// Normalize coerces raw locale strings (e.g. "zh_CN.UTF-8", "ja-JP", "en")
-// into a supported Lang preference (defaulting to Auto when empty/unknown).
+func isTraditionalChineseTag(s string) bool {
+	// Accept BCP-47, POSIX, and common short aliases (e.g. zh-TW, zh_HK.UTF-8,
+	// zh-MO, zh-Hant, zh-Hant-TW, zh-cht, zht).
+	if s == "zht" || s == "zh-tw" || s == "zh_tw" || s == "cht" {
+		return true
+	}
+	if !strings.HasPrefix(s, "zh") {
+		return false
+	}
+	norm := strings.ReplaceAll(s, "_", "-")
+	if dot := strings.IndexByte(norm, '.'); dot >= 0 {
+		norm = norm[:dot]
+	}
+	if at := strings.IndexByte(norm, '@'); at >= 0 {
+		norm = norm[:at]
+	}
+	for _, sub := range strings.Split(norm, "-")[1:] {
+		switch sub {
+		case "hant", "tw", "hk", "mo", "cht":
+			return true
+		}
+	}
+	return false
+}
+
+// Normalize coerces raw locale strings (e.g. "zh_CN.UTF-8", "zh-Hant-TW",
+// "zh_HK", "ja-JP", "en") into a supported Lang preference (defaulting to Auto
+// when empty or unknown).
 func Normalize(raw string) Lang {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	switch {
 	case s == "", s == "auto", s == "system":
 		return Auto
+	case isTraditionalChineseTag(s):
+		return ZHT
 	case strings.HasPrefix(s, "zh"):
 		return ZH
 	case strings.HasPrefix(s, "ja"), strings.HasPrefix(s, "jp"):
@@ -39,46 +69,45 @@ func Normalize(raw string) Lang {
 }
 
 // DetectSystem inspects standard locale environment variables to select
-// ZH, JA, or EN.
+// ZH, ZHT, JA, or EN.
 func DetectSystem() Lang {
 	for _, key := range []string{"VOICEWEAK_LANG", "LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"} {
 		v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
 		if v == "" || v == "c" || v == "posix" {
 			continue
 		}
-		// LANGUAGE can be colon-separated ("zh_CN:en_US").
-		if idx := strings.IndexByte(v, ':'); idx >= 0 {
-			v = v[:idx]
-		}
-		if strings.HasPrefix(v, "zh") {
-			return ZH
-		}
-		if strings.HasPrefix(v, "ja") {
-			return JA
-		}
-		if strings.HasPrefix(v, "en") {
-			return EN
+		// LANGUAGE can be colon-separated ("zh_TW:zh_HK:en_US").
+		for _, part := range strings.Split(v, ":") {
+			part = strings.TrimSpace(part)
+			if part == "" || part == "c" || part == "posix" {
+				continue
+			}
+			if l := Normalize(part); l != Auto {
+				return l
+			}
 		}
 	}
 	return EN
 }
 
-// Resolve resolves Auto into a concrete language (ZH, JA, or EN).
+// Resolve resolves Auto into a concrete language (ZH, ZHT, JA, or EN).
 func Resolve(pref Lang) Lang {
 	switch pref {
-	case ZH, JA, EN:
+	case ZH, ZHT, JA, EN:
 		return pref
 	default:
 		return DetectSystem()
 	}
 }
 
-// Next cycles through Auto -> ZH -> JA -> EN -> Auto (handy for TUI hotkey).
+// Next cycles through Auto -> ZH -> ZHT -> JA -> EN -> Auto (handy for TUI hotkey).
 func Next(pref Lang) Lang {
 	switch pref {
 	case Auto:
 		return ZH
 	case ZH:
+		return ZHT
+	case ZHT:
 		return JA
 	case JA:
 		return EN
@@ -340,6 +369,8 @@ func Get(pref Lang) *Catalog {
 	switch Resolve(pref) {
 	case ZH:
 		return &catZH
+	case ZHT:
+		return &catZHT
 	case JA:
 		return &catJA
 	default:
@@ -364,9 +395,9 @@ func (c *Catalog) EmotionName(key string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// LangButtonLabels returns the 4 segmented selector labels [Auto, 简体中文, 日本語, English].
+// LangButtonLabels returns the 5 selector labels [Auto, 简体中文, 繁體中文, 日本語, English].
 func (c *Catalog) LangButtonLabels() []string {
-	return []string{c.LangAuto, "简体中文", "日本語", "English"}
+	return []string{c.LangAuto, "简体中文", "繁體中文", "日本語", "English"}
 }
 
 // PaletteText returns localized (title, subtitle) for an MD3 palette style key.
@@ -736,7 +767,7 @@ var catZH = Catalog{
 	ConfirmDelVBFmt:  "确定删除声库 %q（%s）？将从存储目录移除该 .ovpk 文件。",
 	DeletedVBFmt:     "已删除 %s",
 	DeleteDic:        "删除词典",
-	ConfirmDelDicFmt: "确定删除 %3$s 中的 %1$d 个词典文件（%2$s）？",
+	ConfirmDelDicFmt: "确定删除 %[3]s 中的 %[1]d 个词典文件（%[2]s）？",
 	DeletedDicFmt:    "已删除 %d 个词典文件",
 	DeleteConfig:     "删除 config.json",
 	ConfirmDelCfgFmt: "确定删除配置文件 %s？下次启动将恢复默认设置。",
@@ -753,7 +784,7 @@ var catZH = Catalog{
 
 	DictTitle:       "自定义发音词典",
 	DictNotSaved:    "尚未保存 — 添加词条后点击保存即可生成 user_dict.csv。",
-	DictLoadedFmt:   "已从 %s 加载 %d 条自定义词条",
+	DictLoadedFmt:   "已从 %[2]s 加载 %[1]d 条自定义词条",
 	DictSavedFmt:    "已保存 %d 条词条 · 即时生效",
 	DictSavedToast:  "已保存 user_dict.csv",
 	DictReloadToast: "已重载 user_dict.csv",
@@ -885,6 +916,256 @@ var catZH = Catalog{
 	},
 }
 
+var catZHT = Catalog{
+	Code: ZHT,
+
+	NavStudio:   "合成",
+	NavVoices:   "聲庫",
+	NavDict:     "詞典",
+	NavAPI:      "API",
+	NavSettings: "設定",
+
+	TitleVoices:   "聲庫管理",
+	TitleDict:     "自訂詞典",
+	TitleAPI:      "OpenAI API",
+	TitleSettings: "設定",
+	GreetLate:     "夜深了",
+	GreetMorning:  "早安",
+	GreetDay:      "語音合成",
+	GreetEvening:  "晚安",
+
+	ExpandNav:    "展開導覽列",
+	CollapseNav:  "收合導覽列",
+	APILive:      "API 執行中",
+	SwitchToDark: "切換深色主題",
+	SwitchToLite: "切換淺色主題",
+	ActiveVB:     "目前聲庫",
+
+	Voicebanks:      "聲庫",
+	DicMissingShort: "缺少 MeCab 詞典 — 請前往「聲庫」匯入",
+	NoVBTitle:       "尚未找到任何聲庫",
+	NoVBDesc:        "匯入明文 .ovpk 聲庫檔即可開始離線純 Go 語音合成。",
+	InstallOVPK:     "安裝 .ovpk",
+	AddOVPK:         "新增 .ovpk",
+	MoodsFmt:        "%s · %d 種情緒",
+	Script:          "文字",
+	CharsFmt:        "%d 字",
+	ClearText:       "清空文字",
+	ScriptPlace:     "輸入要合成的文字… 支援標籤，如 [happy=80]你好[/][pause=300ms]",
+	Samples:         "範例",
+	PresetGreet:     "問候",
+	PresetSponsor:   "贊助商",
+	PresetZhApprox:  "中文近似",
+	BuiltinDict:     "內建詞典",
+	OptEnDict:       "EN 詞典",
+	OptRuDict:       "RU 詞典",
+	OptZhDict:       "ZH 詞典",
+	Format:          "格式",
+	DefaultHint:     "Ctrl+Enter 合成",
+	Export:          "匯出",
+	Synthesize:      "合成試聽",
+	Synthesizing:    "合成中…",
+	Expression:      "表現力",
+	Reset:           "重設",
+	Speed:           "語速",
+	Pitch:           "音高",
+	Emotions:        "情緒混合",
+	Neutral:         "預設",
+	RecentTakes:     "最近合成",
+	ClearAll:        "清空全部",
+	Clear:           "清空",
+	ReadyFmt:        "就緒 · %.2fs 音訊（耗時 %s）",
+	SynthWithFmt:    "正在使用 %s 合成…",
+	ErrNoVB:         "未安裝聲庫 — 請前往「聲庫」匯入 .ovpk 檔案。",
+	ErrEmptyText:    "請先輸入要合成的文字。",
+	ErrNoDic:        "缺少 MeCab 詞典 — 請前往「聲庫」匯入 dic/ 目錄。",
+	ErrNoTakeExport: "尚無可匯出的音訊 — 請先合成一句。",
+	SavedFileFmt:    "已儲存 %s（%s）",
+	ExportFailedFmt: "匯出失敗：%s",
+	WriteFailedFmt:  "寫入失敗：%s",
+
+	ReadyToSynth:  "準備就緒",
+	NoVoicebank:   "無聲庫",
+	Replay:        "重播",
+	Play:          "播放",
+	Pause:         "暫停",
+	Stop:          "停止",
+	Seek:          "拖曳進度",
+	Volume:        "音量",
+	MuteUnmute:    "靜音 / 取消靜音",
+	ToggleWave:    "切換波形圖 / 波浪條",
+	ExportAudio:   "匯出音訊",
+	ShareAudio:    "分享音訊",
+	RemoveTake:    "刪除紀錄",
+	PlayingStatus: "播放中",
+	PausedStatus:  "已停止",
+
+	LibraryTitle:      "獨立聲庫與分詞詞典庫",
+	DicMissingLong:    "找不到詞典 — 請匯入 MeCab UniDic 詞典目錄",
+	DicMissingMobile:  "找不到詞典 — 請選擇 dic.zip 或多選詞典檔案",
+	DicOKFmt:          "詞典就緒 · %s",
+	ImportDic:         "匯入 dic/",
+	ImportDicMobile:   "匯入詞典 (.zip)",
+	DlgDicMobileTitle: "選擇 dic.zip 或 MeCab 詞典檔案",
+	Refresh:           "重新整理",
+	DiscoveredFmt:     "已找到 %d 個聲庫",
+	InstalledToast:    "已安裝 %s",
+	InstallFailedFmt:  "安裝失敗：%s",
+	ImportedDicFmt:    "已匯入 %d 個詞典檔案",
+	ImportFailedFmt:   "匯入失敗：%s",
+	DeleteVoice:       "刪除聲庫",
+	ConfirmDelVBFmt:   "確定要刪除聲庫 %q（%s）嗎？將會從儲存目錄移除該 .ovpk 檔案。",
+	DeletedVBFmt:      "已刪除 %s",
+	DeleteDic:         "刪除詞典",
+	ConfirmDelDicFmt:  "確定要刪除 %[3]s 中的 %[1]d 個詞典檔案（%[2]s）嗎？",
+	DeletedDicFmt:     "已刪除 %d 個詞典檔案",
+	DeleteConfig:      "刪除 config.json",
+	ConfirmDelCfgFmt:  "確定要刪除設定檔 %s 嗎？下次啟動時將恢復預設設定。",
+	DeletedCfgToast:   "已刪除 config.json",
+	DeleteFailedFmt:   "刪除失敗：%s",
+	DeleteBtn:         "刪除",
+	CancelBtn:         "取消",
+	Active:            "使用中",
+	DirectOVPKTitle:   "直讀 .ovpk 儲存",
+	DirectOVPKDesc:    ".ovpk 內的類神經網路權重本身以無壓縮 ZIP STORE 存放。安裝時會直接複製到 voices_dir，無解壓縮負擔並可節省一半磁碟空間。",
+	PathLabel:         "路徑",
+	FormatLabel:       "格式",
+	EmotionsLabel:     "情緒",
+
+	DictTitle:       "自訂發音詞典",
+	DictNotSaved:    "尚未儲存 — 新增詞條後點擊儲存即可產生 user_dict.csv。",
+	DictLoadedFmt:   "已從 %[2]s 載入 %[1]d 筆自訂詞條",
+	DictSavedFmt:    "已儲存 %d 筆詞條 · 即時生效",
+	DictSavedToast:  "已儲存 user_dict.csv",
+	DictReloadToast: "已重新載入 user_dict.csv",
+	Reload:          "重新載入",
+	SaveCSV:         "儲存 CSV",
+	AddEntry:        "新增詞條",
+	Add:             "新增",
+	DeleteEntry:     "刪除詞條",
+	PlaceSurface:    "原詞（如 voiceweak）",
+	PlaceReading:    "片假名 或 py:拼音",
+	PlaceAccent:     "重音（0 / 4 / LHHHH）",
+	PlacePOS:        "詞性（名詞）",
+	DictHelp:        "依最長詞條優先比對；英文部分不分大小寫並檢查詞邊界。讀音支援假名或 py:拼音（如 py:chong yin）；行內臨時注音：{詞|讀音}。",
+	ColSurface:      "原詞",
+	ColReading:      "讀音",
+	ColAccent:       "重音",
+	ColPOS:          "詞性",
+	AutoAccent:      "自動",
+	DictEmpty:       "尚無自訂詞條。可在上方新增，或執行 `voiceweak config init` 產生範本。",
+
+	ServerStopped:    "服務已停止",
+	ServerStoppedSub: "相容 OpenAI SDK · POST /v1/audio/speech",
+	ServerRunningFmt: "執行於 http://%s",
+	ServerRunningSub: "端點：/v1/audio/speech · /v1/audio/voices · /v1/models · /health",
+	StartServer:      "啟動服務",
+	StopServer:       "停止服務",
+	ServerStarted:    "API 服務已啟動：%s",
+	ServerStoppedT:   "API 服務已停止",
+	ServerFailedFmt:  "啟動失敗：%s",
+	ServerSettings:   "服務設定",
+	ListenAddr:       "監聽位址",
+	BearerKey:        "Bearer API Key（選填）",
+	BearerPlace:      "留空則不啟用驗證",
+	DefaultRespFmt:   "預設 response_format",
+	QuickExample:     "呼叫範例",
+	CopyCurl:         "複製 curl",
+	CopiedCurl:       "已複製 curl 指令",
+	RequestLog:       "請求紀錄",
+	NoRequests:       "尚無請求 — 啟動服務後向 /v1/audio/speech 發送 POST 即可。",
+
+	Appearance:       "外觀",
+	Language:         "介面語言",
+	LanguageDesc:     "GUI 與 TUI 共用此語言設定。",
+	LangAuto:         "自動",
+	Theme:            "主題模式",
+	ThemeDesc:        "跟隨系統，或固定為淺色 / 深色。",
+	ThemeSystem:      "跟隨系統",
+	ThemeLight:       "淺色",
+	ThemeDark:        "深色",
+	Colour:           "主題色",
+	ColourDesc:       "介面中所有背景層級與強調色皆由此種子色產生。",
+	AutoFromAvatar:   "跟隨聲庫頭像",
+	Hue:              "色相",
+	Palette:          "調色風格",
+	PaletteDesc:      "控制容器背景與輔助色的鮮豔程度。",
+	PalTonalTitle:    "柔和協調",
+	PalTonalSub:      "平衡耐看",
+	PalVibrantTitle:  "鮮明飽滿",
+	PalVibrantSub:    "高飽和染色",
+	PalExpressTitle:  "靈動表現",
+	PalExpressSub:    "輔色富有趣味變化",
+	PalNeutralTitle:  "中性淡雅",
+	PalNeutralSub:    "僅保留微弱色調",
+	PalMonoTitle:     "純粹黑白",
+	PalMonoSub:       "無彩色灰階",
+	AvatarColorTitle: "跟隨聲庫頭像取色",
+	AvatarColorDesc:  "切換角色時自動從立繪頭像擷取 Material 3 配色。",
+	WavyTitle:        "波浪進度條模式",
+	WavyDesc:         "播放時顯示 MD3 動態波浪條（關閉則顯示真實峰值波形）。",
+	ScaleTitle:       "介面縮放",
+	PathsTitle:       "路徑與設定",
+	SaveConfig:       "儲存 config.json",
+	ConfigSavedFmt:   "已儲存 %s",
+	ConfigSaveErrFmt: "儲存設定失敗：%s",
+	ConfigFile:       "設定檔",
+	NotSavedYet:      "（尚未儲存）",
+	VoicesDir:        "聲庫目錄",
+	Dictionary:       "分詞詞典",
+	MissingTag:       "（缺少）",
+	UserDict:         "使用者詞典",
+	FFmpeg:           "FFmpeg",
+	FFmpegMissing:    "未偵測到（內建純 Go：WAV、FLAC、PCM、MP3）",
+	FFmpegOK:         "可用（內建 WAV/FLAC/PCM/MP3 + OPUS/OGG/AAC）",
+	AccentTheme:      "強調色方案",
+	AccentAuto:       "自動（隨聲庫）",
+
+	DlgExportTitle:  "匯出合成音訊",
+	DlgInstallTitle: "安裝聲庫（.ovpk）",
+	DlgDicTitle:     "選擇 MeCab UniDic 詞典目錄",
+
+	TUIEditMode:       "編輯",
+	TUINavMode:        "瀏覽",
+	TUIOutputPath:     "輸出路徑",
+	TUIHintStudioNav:  "i 編輯 · Ctrl+S 合成 · e 匯出 · p 播放 · q 離開",
+	TUIHintStudioEdit: "Esc 完成 · Ctrl+S 合成 · Ctrl+C 離開",
+	TUIHintVoices:     "↑/↓ 選擇 · Enter 使用 · r 重整 · q 離開",
+	TUIHintDictNav:    "a 新增 · d 刪除 · w 儲存 · q 離開",
+	TUIHintDictAdd:    "Tab 下一欄 · Enter 新增 · Esc 取消",
+	TUIHintAPI:        "Space 啟停 · e 編輯 · f 格式 · q 離開",
+	TUIHintSettings:   "↑/↓ 選擇 · ←/→ 切換 · w 儲存 · q 離開",
+	TUIFocusScript:    "文字編輯",
+	TUIFocusVoices:    "聲庫選擇",
+	TUIFocusExpr:      "表現力與情緒",
+	TUIFocusTakes:     "最近合成",
+	TUICancel:         "取消",
+	TUIConfirm:        "確認",
+	TUIExportedFmt:    "已匯出 %s（%s）",
+	TUIEditingBanner:  "正在編輯 — 按 Esc 完成",
+	TUIQuitTitle:      "確定要離開 voiceweak 嗎？",
+	TUIQuitDesc:       "按 Enter、Y、Q 或 Ctrl+C 離開，按 Esc / N 取消。",
+	TUIQuitWarnAPI:    "• 本機 OpenAI API 服務正在執行，離開後將會停止。",
+	TUIQuitWarnDict:   "• user_dict.csv 尚有未儲存的變更。",
+	TUIQuitConfirmBtn: "離開 (Y)",
+	TUIQuitCancelBtn:  "取消 (Esc)",
+
+	emotionMap: map[string]string{
+		"normal":     "標準",
+		"neutral":    "標準",
+		"happy":      "開心",
+		"angry":      "生氣",
+		"enraged":    "暴怒",
+		"fun":        "愉快",
+		"sad":        "悲傷",
+		"sweet":      "甜美",
+		"powerful":   "有力",
+		"whisper":    "耳語",
+		"overactive": "元氣",
+		"low-key":    "低沉",
+	},
+}
+
 var catJA = Catalog{
 	Code: JA,
 
@@ -986,7 +1267,7 @@ var catJA = Catalog{
 	ConfirmDelVBFmt:  "ボイスバンク %q（%s）を削除しますか？.ovpk ファイルがストレージから削除されます。",
 	DeletedVBFmt:     "%s を削除しました",
 	DeleteDic:        "辞書を削除",
-	ConfirmDelDicFmt: "%3$s の辞書ファイル %1$d 件（%2$s）を削除しますか？",
+	ConfirmDelDicFmt: "%[3]s の辞書ファイル %[1]d 件（%[2]s）を削除しますか？",
 	DeletedDicFmt:    "辞書ファイル %d 件を削除しました",
 	DeleteConfig:     "config.json を削除",
 	ConfirmDelCfgFmt: "保存済みの設定ファイル %s を削除しますか？次回起動時に初期設定へ戻ります。",
@@ -1003,7 +1284,7 @@ var catJA = Catalog{
 
 	DictTitle:       "カスタム発音辞書",
 	DictNotSaved:    "未保存 — 項目を追加して保存すると user_dict.csv を作成します。",
-	DictLoadedFmt:   "%s から %d 件を読み込みました",
+	DictLoadedFmt:   "%[2]s から %[1]d 件を読み込みました",
 	DictSavedFmt:    "%d 件を保存しました · 即時反映",
 	DictSavedToast:  "user_dict.csv を保存しました",
 	DictReloadToast: "user_dict.csv を再読込しました",

@@ -100,8 +100,18 @@ func TestTUINavigationI18nAndANSISnapshots(t *testing.T) {
 	m.exprCursor = 4 // happy
 	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'L'}})
 	m = nm.(model)
+	if m.langPref != i18n.ZHT {
+		t.Fatalf("expected ZHT after pressing L from ZH, got %q", m.langPref)
+	}
+	vZHT := m.View()
+	if !strings.Contains(vZHT, "合成試聽") || !strings.Contains(vZHT, "開心") {
+		t.Fatalf("expected localized Traditional Chinese labels in Studio view")
+	}
+
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'L'}})
+	m = nm.(model)
 	if m.langPref != i18n.JA {
-		t.Fatalf("expected JA after pressing L from ZH, got %q", m.langPref)
+		t.Fatalf("expected JA after pressing L from ZHT, got %q", m.langPref)
 	}
 	m.status = "完了 · 4.20秒（処理 1.12s）"
 	vJA := m.View()
@@ -209,11 +219,16 @@ func TestTUINavigationI18nAndANSISnapshots(t *testing.T) {
 		t.Fatalf("clicking tab:4 got editing=%v tab=%v", m.editingText, m.tab)
 	}
 
-	// Click Japanese language pill and frontend toggle inside Settings.
+	// Click Traditional Chinese and Japanese language pills inside Settings.
 	_ = m.View()
 	clickZone("set:lang:2")
+	if m.langPref != i18n.ZHT {
+		t.Fatalf("clicking set:lang:2 got lang=%q, want zh-TW", m.langPref)
+	}
+	_ = m.View()
+	clickZone("set:lang:3")
 	if m.langPref != i18n.JA {
-		t.Fatalf("clicking set:lang:2 got lang=%q, want ja", m.langPref)
+		t.Fatalf("clicking set:lang:3 got lang=%q, want ja", m.langPref)
 	}
 	prevRu := m.ruKatakana
 	clickZone("set:tog:ru")

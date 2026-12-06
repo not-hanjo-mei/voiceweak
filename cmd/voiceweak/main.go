@@ -101,7 +101,7 @@ func registerPathFlags(fs *flag.FlagSet) pathFlags {
 		dicDir:     fs.String("dic", "", "MeCab UniDic dictionary directory"),
 		userDic:    fs.String("user-dic", "", "custom user_dict.csv path"),
 		storageDir: fs.String("storage", "", "optional legacy .sylapack storage directory"),
-		lang:       fs.String("lang", "", "UI language for tui/gui: auto, zh, ja, en ($VOICEWEAK_LANG)"),
+		lang:       fs.String("lang", "", "UI language for tui/gui: auto, zh, zh-TW, ja, en ($VOICEWEAK_LANG)"),
 	}
 }
 

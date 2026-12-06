@@ -1052,7 +1052,7 @@ func (a *App) viewSettings(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compa
 				ui.Text(c, tr.Appearance).FontSize(18).FontWeight(700).TextColor(sc.OnSurface)
 			})
 
-			// Language segmented pill selector: Auto | 简体中文 | 日本語 | English
+			// Language selector: Auto | 简体中文 | 繁體中文 | 日本語 | English
 			langIdx := 0
 			for i, opt := range i18n.AllOptions {
 				if a.langPref == opt {
@@ -1066,10 +1066,14 @@ func (a *App) viewSettings(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compa
 						ui.Text(c, tr.Language).FontSize(14).FontWeight(600).TextColor(sc.OnSurface)
 						ui.Text(c, tr.LanguageDesc).FontSize(12).TextColor(sc.OnSurfaceVariant)
 					})
-					if md3.SegmentedPillsCompact(c, sc, "lang-seg", tr.LangButtonLabels(), &langIdx) {
-						a.langPref = i18n.AllOptions[langIdx]
-						a.dictMsg = ""
-					}
+					ui.Row(c.Key("lang-seg")).FillWidth().Gap(6).Wrap().Children(func() {
+						for i, lbl := range tr.LangButtonLabels() {
+							if md3.Chip(c, sc, i, lbl, langIdx == i, false, false) {
+								a.langPref = i18n.AllOptions[i]
+								a.dictMsg = ""
+							}
+						}
+					})
 				})
 			} else {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
