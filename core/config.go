@@ -267,14 +267,18 @@ func SaveConfig(path string, cfg *Config) error {
 
 // StarterUserDictContent returns a commented starter user_dict.csv template.
 const StarterUserDictContent = `# voiceweak custom user dictionary (UTF-8 CSV)
-# Format: surface,katakana_reading[,accent[,pos]]
-#   accent: optional integer nucleus (0=heiban, 1=atamadaka, 2..=nakadaka/odaka)
-#           or explicit L/H mora string (e.g. LHHHH, HLLL)
-#   pos:    optional UniDic POS1 tag (default: 名詞)
-# English entries are matched case-insensitively.
+# Format: surface,reading[,accent[,pos]]
+#   reading: katakana/hiragana, or "py:<mandarin pinyin>" (e.g. py:chong yin)
+#   accent:  optional integer nucleus (0=heiban, 1=atamadaka, 2..=nakadaka/odaka)
+#            or explicit L/H mora string (e.g. LHHHH, HLLL)
+#   pos:     optional UniDic POS1 tag (default: 名詞)
+# ASCII letters are matched case-insensitively with word boundaries.
+# Tip: use inline {surface|reading} in text for one-off overrides
+#      (e.g. {重音|カサネ}, {重音|chong yin}, {重音|zhong4yin1}).
 #
 # Examples:
-重音,カサネ,0,名詞
+重音テト,カサネテト,LHHHH,名詞
+# 重音Teto,py:chong yin te tuo,0,名詞
 voiceweak,ボイスウィーク,4,名詞
 `
 

@@ -75,9 +75,23 @@ MyApp,マイアプリ,LHHHH
 	if e, _, ok := ud.matchAt("myapp", 0); !ok || e.Pron != "マイアプリ" || e.Accent != "LHHHH" {
 		t.Fatalf("case-insensitive match failed: ok=%v e=%+v", ok, e)
 	}
-	// Built-in fallback entry remains present.
-	if e, _, ok := ud.matchAt("重音テト", 0); !ok || e.Pron != "カサネ" {
-		t.Fatalf("expected builtin 重音->カサネ, got ok=%v e=%+v", ok, e)
+	// Built-in fallback entries remain present:
+	// - 重音テト / 重音Teto match in both JP and ZH modes (ASCII case-insensitive).
+	// - Bare 重音 matches in JP mode, and is skipped in ZH mode so Mandarin 重音 -> zhong yin.
+	if e, _, ok := ud.matchAt("重音テト", 0); !ok || e.Pron != "カサネテト" {
+		t.Fatalf("expected builtin 重音テト->カサネテト, got ok=%v e=%+v", ok, e)
+	}
+	if e, _, ok := ud.matchAtMode("重音teto", 0, true); !ok || e.Pron != "カサネテト" {
+		t.Fatalf("expected builtin 重音teto->カサネテト in ZH mode, got ok=%v e=%+v", ok, e)
+	}
+	if _, _, ok := ud.matchAtMode("重音Tetorisu", 0, true); ok {
+		t.Fatalf("mixed entry 重音Teto must honor trailing ASCII word boundary")
+	}
+	if e, _, ok := ud.matchAt("重音さん", 0); !ok || e.Pron != "カサネ" {
+		t.Fatalf("expected builtin 重音->カサネ in JP mode, got ok=%v e=%+v", ok, e)
+	}
+	if _, _, ok := ud.matchAtMode("重音", 0, true); ok {
+		t.Fatalf("bare builtin 重音 must be skipped in ZH mode")
 	}
 
 	cases := map[string]string{
@@ -95,10 +109,10 @@ MyApp,マイアプリ,LHHHH
 		}
 	}
 
-	// Verify zhApproxKata covers every Han char in sample Chinese phrase.
-	for _, r := range "你好世界欢迎使用" {
-		if _, ok := zhApproxKata[r]; !ok {
-			t.Errorf("zhApproxKata missing %c", r)
+	// Verify hanziToKatakana covers every Han char in sample Chinese phrase (incl. less common / traditional).
+	for _, r := range "你好世界欢迎使用启用解决繁體測試" {
+		if k, ok := hanziToKatakana(r); !ok || k == "" {
+			t.Errorf("hanziToKatakana missing %c", r)
 		}
 	}
 }

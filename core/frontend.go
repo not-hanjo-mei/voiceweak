@@ -1284,12 +1284,21 @@ func isASCIIDigitRune(r rune) (byte, bool) {
 }
 
 func intToKanji(ds string) string {
+	return intToKanjiMode(ds, false)
+}
+
+func intToKanjiMode(ds string, zhZero bool) string {
+	zeroWord := "ゼロ"
 	kdig := []string{"〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"}
+	if zhZero {
+		zeroWord = "零"
+		kdig[0] = "零"
+	}
 	if len(ds) > 1 && ds[0] == '0' {
 		var b strings.Builder
 		for i := 0; i < len(ds); i++ {
 			if ds[i] == '0' {
-				b.WriteString("ゼロ")
+				b.WriteString(zeroWord)
 			} else {
 				b.WriteString(kdig[ds[i]-'0'])
 			}
@@ -1305,7 +1314,7 @@ func intToKanji(ds string) string {
 		return b.String()
 	}
 	if v == 0 {
-		return "ゼロ"
+		return zeroWord
 	}
 	read4 := func(x int64) string {
 		var b strings.Builder
@@ -1346,6 +1355,10 @@ func intToKanji(ds string) string {
 // numerals so UniDic natively handles Japanese counters and dates
 // (e.g. 2026年12月6日 -> 二千二十六年十二月六日 -> ニセンニジューロクネン ジューニガツ ムイカ).
 func normalizeJapaneseNumbers(s string) string {
+	return normalizeJapaneseNumbersMode(s, false)
+}
+
+func normalizeJapaneseNumbersMode(s string, zhZero bool) string {
 	rs := []rune(s)
 	var b strings.Builder
 	b.Grow(len(s))
@@ -1372,13 +1385,16 @@ func normalizeJapaneseNumbers(s string) string {
 				}
 				break
 			}
-			b.WriteString(intToKanji(string(intPart)))
+			b.WriteString(intToKanjiMode(string(intPart), zhZero))
 			// Optional decimal point followed by digits
 			if j+1 < len(rs) && (rs[j] == '.' || rs[j] == '．') {
 				if _, ok := isASCIIDigitRune(rs[j+1]); ok {
 					b.WriteString("点")
 					j++
 					kdig := []string{"ゼロ", "一", "二", "三", "四", "五", "六", "七", "八", "九"}
+					if zhZero {
+						kdig[0] = "零"
+					}
 					for j < len(rs) {
 						if dj, ok := isASCIIDigitRune(rs[j]); ok {
 							b.WriteString(kdig[dj-'0'])
@@ -1414,35 +1430,9 @@ func (fe *JapaneseFrontend) tokenizeChunkWithOptions(chunk string, opts SynthOpt
 	if chunk == "" {
 		return nil
 	}
-	chunk = normalizeJapaneseNumbers(chunk)
+	chunk = normalizeJapaneseNumbersMode(chunk, opts.ZhApprox)
 	if opts.ZhApprox {
-		// In --zh-approx mode, map Han characters found in zhApproxKata before
-		// running MeCab on surrounding kana/ASCII/punctuation segments.
-		var out []Morpheme
-		var buf strings.Builder
-		flush := func() {
-			if buf.Len() == 0 {
-				return
-			}
-			sub := buf.String()
-			buf.Reset()
-			out = append(out, fe.tokenizeForeignAware(sub, opts.EnglishKatakana, opts.RussianKatakana)...)
-		}
-		for _, r := range chunk {
-			if kata, ok := zhApproxKata[r]; ok {
-				flush()
-				out = append(out, Morpheme{
-					Surface: string(r),
-					POS1:    "名詞",
-					Pron:    kata,
-					AType:   "0",
-				})
-				continue
-			}
-			buf.WriteRune(r)
-		}
-		flush()
-		return out
+		return fe.tokenizeChineseApprox(chunk, opts)
 	}
 	return fe.tokenizeForeignAware(chunk, opts.EnglishKatakana, opts.RussianKatakana)
 }
@@ -1524,10 +1514,31 @@ func (fe *JapaneseFrontend) AnalyzeWithOptions(text string, pe *PhoneEncoder, ud
 		return nil, fmt.Errorf("frontend: empty text")
 	}
 	var morphs []Morpheme
-	if ud != nil && len(ud.Entries) > 0 {
+	hasRubyOrEsc := strings.ContainsAny(text, "{}\\")
+	if hasRubyOrEsc || (ud != nil && len(ud.Entries) > 0) {
 		segStart := 0
 		for pos := 0; pos < len(text); {
-			if e, mlen, ok := ud.matchAt(text, pos); ok {
+			if hasRubyOrEsc && text[pos] == '\\' && pos+1 < len(text) && (text[pos+1] == '{' || text[pos+1] == '}') {
+				if pos > segStart {
+					morphs = append(morphs, fe.tokenizeChunkWithOptions(text[segStart:pos], opts)...)
+				}
+				morphs = append(morphs, fe.tokenizeChunkWithOptions(text[pos+1:pos+2], opts)...)
+				pos += 2
+				segStart = pos
+				continue
+			}
+			if hasRubyOrEsc && text[pos] == '{' {
+				if m, mlen, ok := matchInlineRuby(text, pos); ok {
+					if pos > segStart {
+						morphs = append(morphs, fe.tokenizeChunkWithOptions(text[segStart:pos], opts)...)
+					}
+					morphs = append(morphs, m)
+					pos += mlen
+					segStart = pos
+					continue
+				}
+			}
+			if e, mlen, ok := ud.matchAtMode(text, pos, opts.ZhApprox); ok {
 				if pos > segStart {
 					morphs = append(morphs, fe.tokenizeChunkWithOptions(text[segStart:pos], opts)...)
 				}

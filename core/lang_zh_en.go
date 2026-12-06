@@ -12,11 +12,13 @@ import (
 )
 
 // UserDictEntry is one entry loaded from a plain-text user_dict.csv file.
-// CSV format: surface,katakana_reading[,accent[,pos]]
+// CSV format: surface,reading[,accent[,pos]]
+// reading may be katakana/hiragana, or "py:<mandarin pinyin>" (e.g. "py:chong yin").
 type UserDictEntry struct {
 	Surface   string
-	LowerSurf string // lowercased for case-insensitive ASCII matching
+	LowerSurf string // ASCII-lowercased for case-insensitive matching
 	IsASCII   bool
+	JaOnly    bool   // built-in Japanese-only fallback (skipped when ZhApprox=true)
 	Pron      string // katakana reading
 	Accent    string // optional integer nucleus ("0","3") or explicit LH ("LHHHH")
 	POS1      string // default "名詞"
@@ -28,11 +30,55 @@ type UserDict struct {
 }
 
 // BuiltinUserDictEntries contains tiny built-in reading fixes (so standalone
-// setups without binary dic_ja.dic still pronounce voicebank names
-// cleanly). Entries in user_dict.csv override these.
+// setups without binary dic_ja.dic still pronounce voicebank names cleanly).
+// Entries in user_dict.csv override these.
+// Bare "重音" is marked JaOnly so Mandarin ZH dict mode still reads "加重音"
+// as zhong yin (ジョンイン), while explicit "重音テト" / "重音Teto" read カサネテト.
 var BuiltinUserDictEntries = []UserDictEntry{
-	{Surface: "重音", Pron: "カサネ", Accent: "0", POS1: "名詞"},
+	{Surface: "重音テト", Pron: "カサネテト", Accent: "LHHHH", POS1: "名詞"},
+	{Surface: "重音 Teto", Pron: "カサネテト", Accent: "LHHHH", POS1: "名詞"},
+	{Surface: "重音Teto", Pron: "カサネテト", Accent: "LHHHH", POS1: "名詞"},
+	{Surface: "重音", Pron: "カサネ", Accent: "0", POS1: "名詞", JaOnly: true},
 	{Surface: "フリモタン", Pron: "フリモタン", Accent: "LHHHH", POS1: "名詞"},
+}
+
+func toLowerASCII(s string) string {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b == nil {
+				b = []byte(s)
+			}
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	if b == nil {
+		return s
+	}
+	return string(b)
+}
+
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 func isAllASCII(s string) bool {
@@ -62,9 +108,19 @@ func ParseUserDictCSV(content string) *UserDict {
 			continue
 		}
 		surf := strings.TrimSpace(fs[0])
-		pron := hiraToKata(strings.TrimSpace(fs[1]))
-		if surf == "" || pron == "" {
+		rawPron := strings.TrimSpace(fs[1])
+		if surf == "" || rawPron == "" {
 			continue
+		}
+		var pron string
+		if len(rawPron) >= 3 && equalFoldASCII(rawPron[:3], "py:") {
+			k, ok := pinyinPhraseToKatakana(strings.TrimSpace(rawPron[3:]))
+			if !ok || k == "" {
+				continue
+			}
+			pron = k
+		} else {
+			pron = hiraToKata(rawPron)
 		}
 		acc := ""
 		if len(fs) >= 3 {
@@ -75,17 +131,14 @@ func ParseUserDictCSV(content string) *UserDict {
 			pos = strings.TrimSpace(fs[3])
 		}
 		asc := isAllASCII(surf)
-		key := surf
-		if asc {
-			key = strings.ToLower(surf)
-		}
+		key := toLowerASCII(surf)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
 		ud.Entries = append(ud.Entries, UserDictEntry{
 			Surface:   surf,
-			LowerSurf: strings.ToLower(surf),
+			LowerSurf: key,
 			IsASCII:   asc,
 			Pron:      pron,
 			Accent:    acc,
@@ -93,8 +146,10 @@ func ParseUserDictCSV(content string) *UserDict {
 		})
 	}
 	for _, b := range BuiltinUserDictEntries {
-		key := b.Surface
+		key := toLowerASCII(b.Surface)
 		if !seen[key] {
+			b.LowerSurf = key
+			b.IsASCII = isAllASCII(b.Surface)
 			ud.Entries = append(ud.Entries, b)
 		}
 	}
@@ -129,35 +184,153 @@ func isASCIIWordByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
-// matchAt checks if any entry matches s[pos:], honoring ASCII word boundaries
-// for ASCII entries so e.g. "go" doesn't clobber inside "good".
+// matchAt checks if any entry matches s[pos:] in Japanese mode.
 func (ud *UserDict) matchAt(s string, pos int) (UserDictEntry, int, bool) {
+	return ud.matchAtMode(s, pos, false)
+}
+
+// matchAtMode checks if any entry matches s[pos:], folding ASCII case even inside
+// mixed CJK+ASCII entries (e.g. "重音Teto" matches "重音teto") and enforcing ASCII
+// word boundaries when an entry begins or ends with an ASCII word byte.
+// When zhApprox is true, JaOnly built-in fallbacks (such as bare "重音"->カサネ)
+// are skipped so Mandarin polyphone readings apply naturally.
+func (ud *UserDict) matchAtMode(s string, pos int, zhApprox bool) (UserDictEntry, int, bool) {
 	if ud == nil {
 		return UserDictEntry{}, 0, false
 	}
 	rem := s[pos:]
 	for _, e := range ud.Entries {
+		if zhApprox && e.JaOnly {
+			continue
+		}
 		n := len(e.Surface)
 		if n == 0 || n > len(rem) {
 			continue
 		}
-		if e.IsASCII {
-			if !strings.EqualFold(rem[:n], e.Surface) {
-				continue
-			}
-			if pos > 0 && isASCIIWordByte(s[pos-1]) {
-				continue
-			}
-			if pos+n < len(s) && isASCIIWordByte(s[pos+n]) {
-				continue
-			}
-			return e, n, true
+		if !equalFoldASCII(rem[:n], e.Surface) {
+			continue
 		}
-		if strings.HasPrefix(rem, e.Surface) {
-			return e, n, true
+		if isASCIIWordByte(e.Surface[0]) && pos > 0 && isASCIIWordByte(s[pos-1]) {
+			continue
 		}
+		if isASCIIWordByte(e.Surface[n-1]) && pos+n < len(s) && isASCIIWordByte(s[pos+n]) {
+			continue
+		}
+		return e, n, true
 	}
 	return UserDictEntry{}, 0, false
+}
+
+func isValidAccentSpec(acc string) bool {
+	if acc == "" {
+		return true
+	}
+	allDigits := true
+	allLH := true
+	for i := 0; i < len(acc); i++ {
+		c := acc[i]
+		if c < '0' || c > '9' {
+			allDigits = false
+		}
+		if c != 'L' && c != 'H' && c != 'l' && c != 'h' {
+			allLH = false
+		}
+	}
+	return allDigits || allLH
+}
+
+// parseReadingOverride parses an inline ruby reading (kana or Mandarin pinyin,
+// optionally prefixed with "py:") into katakana suitable for katakanaToMoras.
+func parseReadingOverride(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if len(raw) >= 3 && equalFoldASCII(raw[:3], "py:") {
+		return pinyinPhraseToKatakana(strings.TrimSpace(raw[3:]))
+	}
+	// Check katakana / hiragana reading (allowing spaces or '・' separators).
+	kata := hiraToKata(raw)
+	var clean strings.Builder
+	allKana := true
+	for _, r := range kata {
+		if unicode.IsSpace(r) || r == '・' {
+			continue
+		}
+		if r == 'ー' || r == 'ッ' || r == 'ン' || unicode.In(r, unicode.Katakana) {
+			clean.WriteRune(r)
+			continue
+		}
+		allKana = false
+		break
+	}
+	if allKana && clean.Len() > 0 {
+		cand := clean.String()
+		if moras, _ := katakanaToMoras(cand, ""); len(moras) > 0 {
+			return cand, true
+		}
+	}
+	// Otherwise try Mandarin pinyin (spaced, tone-numbered, tone-marked, or unspaced).
+	return pinyinPhraseToKatakana(raw)
+}
+
+// matchInlineRuby parses an inline pronunciation override at s[pos:]:
+//
+//	{surface|reading}
+//	{surface|reading|accent}
+//
+// reading may be katakana/hiragana (e.g. {重音|カサネ}, {重音|かさね|0}) or
+// Mandarin pinyin (e.g. {重音|chong yin}, {重音|chongyin}, {重音|chóngyīn},
+// {重音|zhong4 yin1}, {重音|py:chong yin}). Invalid or non-reading braces
+// such as {foo} or {a|123} are left untouched as literal text.
+func matchInlineRuby(s string, pos int) (Morpheme, int, bool) {
+	if pos >= len(s) || s[pos] != '{' {
+		return Morpheme{}, 0, false
+	}
+	closeIdx := -1
+	for i := pos + 1; i < len(s); i++ {
+		c := s[i]
+		if c == '}' {
+			closeIdx = i
+			break
+		}
+		if c == '{' || c == '\n' || c == '\r' {
+			return Morpheme{}, 0, false
+		}
+	}
+	if closeIdx < 0 {
+		return Morpheme{}, 0, false
+	}
+	inner := s[pos+1 : closeIdx]
+	parts := strings.Split(inner, "|")
+	if len(parts) != 2 && len(parts) != 3 {
+		return Morpheme{}, 0, false
+	}
+	surface := strings.TrimSpace(parts[0])
+	reading := strings.TrimSpace(parts[1])
+	if surface == "" || reading == "" {
+		return Morpheme{}, 0, false
+	}
+	accent := ""
+	if len(parts) == 3 {
+		accent = strings.TrimSpace(parts[2])
+		if !isValidAccentSpec(accent) {
+			return Morpheme{}, 0, false
+		}
+		accent = strings.ToUpper(accent)
+	}
+	kata, ok := parseReadingOverride(reading)
+	if !ok || kata == "" {
+		return Morpheme{}, 0, false
+	}
+	return Morpheme{
+		Surface:      surface,
+		POS1:         "名詞",
+		POS2:         "普通名詞",
+		Pron:         kata,
+		AType:        accent,
+		FromUserDict: true,
+	}, closeIdx - pos + 1, true
 }
 
 // --- English -> Katakana G2P (with dictionary + compound splitting + rules) ---
@@ -568,73 +741,6 @@ func asciiSpell(s string) string {
 		}
 	}
 	return b.String()
-}
-
-// --- Optional Mandarin -> Katakana approximate table (--zh-approx) ---
-// Covers common daily Mandarin characters for approximate "Japanese-accented
-// Chinese" synthesis on Japanese-only voicebanks. Extensible via user_dict.csv.
-var zhApproxKata = map[rune]string{
-	'你': "ニー", '您': "ニン", '好': "ハオ", '我': "ウォー", '们': "メン", '他': "ター", '她': "ター", '它': "ター",
-	'是': "シー", '的': "ダ", '了': "ラ", '在': "ツァイ", '有': "ヨウ", '没': "メイ", '不': "ブー", '别': "ビエ",
-	'这': "ジャー", '那': "ナー", '哪': "ナー", '谁': "シェイ", '什': "シェン", '么': "マ", '怎': "ツェン", '样': "ヤン",
-	'吗': "マ", '呢': "ナ", '吧': "バ", '啊': "アー", '哦': "オー", '哇': "ワー", '哈': "ハー", '啦': "ラー",
-	'嘛': "マー", '呀': "ヤー", '喂': "ウェイ", '嗯': "ン", '哎': "アイ", '哟': "ヨー",
-	'很': "ヘン", '太': "タイ", '真': "ジェン", '最': "ツイ", '更': "ゴン", '都': "ドウ", '也': "イェ", '还': "ハイ",
-	'就': "ジウ", '才': "ツァイ", '只': "ジー", '又': "ヨウ", '再': "ツァイ", '正': "ジョン", '已': "イー", '经': "ジン",
-	'和': "ハー", '跟': "ゲン", '与': "ユー", '或': "フオ", '但': "ダン", '可': "カー", '以': "イー", '因': "イン",
-	'为': "ウェイ", '所': "スオ", '如': "ルー", '果': "グオ", '虽': "スイ", '然': "ラン", '把': "バー", '被': "ベイ",
-	'给': "ゲイ", '让': "ラン", '对': "ドゥイ", '从': "ツォン", '到': "ダオ", '向': "シャン", '比': "ビー", '像': "シャン",
-	'谢': "シェ", '请': "チン", '问': "ウェン", '起': "チー", '关': "グワン", '系': "シー", '欢': "ホワン", '迎': "イン",
-	'见': "ジェン", '早': "ツァオ", '晚': "ワン", '安': "アン", '午': "ウー", '拜': "バイ", '恭': "ゴン", '喜': "シー",
-	'祝': "ジュー", '生': "ション", '快': "クワイ", '乐': "ラー", '加': "ジャー", '油': "ヨウ", '辛': "シン", '苦': "クー",
-	'来': "ライ", '去': "チュー", '回': "ホイ", '走': "ツォウ", '跑': "パオ", '飞': "フェイ", '进': "ジン", '出': "チュー",
-	'上': "シャン", '下': "シャー", '开': "カイ", '始': "シー", '结': "ジェ", '束': "シュー", '完': "ワン", '成': "チョン",
-	'做': "ツォー", '作': "ツォー", '干': "ガン", '用': "ヨン", '看': "カン", '听': "ティン", '说': "シュオ", '讲': "ジャン",
-	'读': "ドゥー", '写': "シェ", '唱': "チャン", '画': "ホワ", '吃': "チー", '喝': "ハー", '睡': "シュイ", '觉': "ジャオ",
-	'玩': "ワン", '买': "マイ", '卖': "マイ", '找': "ジャオ", '拿': "ナー", '放': "ファン", '送': "ソン", '带': "ダイ",
-	'想': "シャン", '要': "ヤオ", '会': "ホイ", '能': "ノン", '该': "ガイ", '应': "イン", '需': "シュー", '得': "ダー",
-	'知': "ジー", '道': "ダオ", '懂': "ドン", '明': "ミン", '白': "バイ", '记': "ジー", '忘': "ワン", '爱': "アイ",
-	'怕': "パー", '笑': "シャオ", '哭': "クー", '等': "ドン", '帮': "バン", '忙': "マン", '试': "シー", '测': "ツァー",
-	'学': "シュエ", '习': "シー", '教': "ジャオ", '工': "ゴン", '休': "シウ", '息': "シー", '住': "ジュー", '坐': "ツォー",
-	'站': "ジャン", '打': "ダー", '发': "ファー", '收': "ショウ", '选': "シュエン", '换': "ホワン", '改': "ガイ", '删': "シャン",
-	'大': "ダー", '小': "シャオ", '多': "ドゥオ", '少': "シャオ", '高': "ガオ", '低': "ディー", '长': "チャン", '短': "ドゥワン",
-	'新': "シン", '旧': "ジウ", '老': "ラオ", '慢': "マン", '冷': "ロン", '热': "ラー", '暖': "ヌワン", '凉': "リャン",
-	'红': "ホン", '蓝': "ラン", '绿': "リュー", '黄': "ホワン", '黑': "ヘイ", '粉': "フェン", '紫': "ズ", '灰': "ホイ",
-	'美': "メイ", '帅': "シュワイ", '漂': "ピャオ", '亮': "リャン", '棒': "バン", '赞': "ツァン", '酷': "クー", '强': "チャン",
-	'坏': "ホワイ", '错': "ツォー", '难': "ナン", '易': "イー", '贵': "グイ", '便': "ピエン", '宜': "イー", '甜': "ティエン",
-	'辣': "ラー", '酸': "スワン", '咸': "シェン", '香': "シャン", '饿': "アー", '饱': "バオ", '累': "レイ", '困': "クン",
-	'今': "ジン", '天': "ティエン", '昨': "ツォー", '年': "ニエン", '月': "ユエ", '日': "リー", '号': "ハオ", '周': "ジョウ",
-	'星': "シン", '期': "チー", '点': "ディエン", '分': "フェン", '秒': "ミャオ", '时': "シー", '间': "ジェン", '现': "シェン",
-	'世': "シー", '界': "ジェ", '中': "ジョン", '国': "グオ", '文': "ウェン", '语': "ユー", '言': "イェン", '话': "ホワ",
-	'字': "ズ", '词': "ツー", '句': "ジュー", '声': "ション", '音': "イン", '合': "ハー", '歌': "ガー", '曲': "チュー",
-	'人': "レン", '家': "ジャー", '朋': "ポン", '友': "ヨウ", '爸': "バー", '妈': "マー", '哥': "ガー", '姐': "ジェ",
-	'弟': "ディー", '妹': "メイ", '孩': "ハイ", '子': "ズ", '男': "ナン", '女': "ニュー", '师': "シー", '同': "トン",
-	'心': "シン", '情': "チン", '气': "チー", '风': "フォン", '雨': "ユー", '雪': "シュエ", '云': "ユン", '晴': "チン",
-	'山': "シャン", '水': "シュイ", '海': "ハイ", '河': "ハー", '花': "ホワ", '草': "ツァオ", '树': "シュー", '火': "フオ",
-	'饭': "ファン", '菜': "ツァイ", '茶': "チャー", '酒': "ジウ", '肉': "ロウ", '面': "ミエン", '包': "バオ", '糖': "タン",
-	'猫': "マオ", '狗': "ゴウ", '鸟': "ニャオ", '鱼': "ユー", '龙': "ロン", '虎': "フー", '兔': "トゥー", '熊': "ション",
-	'电': "ディエン", '脑': "ナオ", '手': "ショウ", '机': "ジー", '网': "ワン", '络': "ルオ", '游': "ヨウ", '戏': "シー",
-	'程': "チョン", '序': "シュー", '代': "ダイ", '码': "マー", '软': "ルワン", '件': "ジェン", '统': "トン",
-	'书': "シュー", '本': "ベン", '笔': "ビー", '纸': "ジー", '钱': "チェン", '车': "チャー", '路': "ルー", '门': "メン",
-	'房': "ファン", '店': "ディエン", '校': "シャオ", '城': "チョン", '市': "シー", '北': "ベイ", '京': "ジン", '东': "ドン",
-	'西': "シー", '南': "ナン", '左': "ツォー", '右': "ヨウ", '前': "チェン", '后': "ホウ", '里': "リー", '外': "ワイ",
-	'边': "ビエン", '个': "ガー", '些': "シェ", '种': "ジョン", '次': "ツー", '张': "ジャン", '条': "ティオ",
-	'非': "フェイ", '常': "チャン", '功': "ゴン", '失': "シー", '败': "バイ", '误': "ウー", '题': "ティー", '事': "シー",
-	'一': "イー", '二': "アール", '两': "リャン", '三': "サン", '四': "スー", '五': "ウー", '六': "リウ", '七': "チー",
-	'八': "バー", '九': "ジウ", '十': "シー", '百': "バイ", '千': "チェン", '万': "ワン", '零': "リン", '几': "ジー",
-	'春': "チュン", '夏': "シャー", '秋': "チウ", '冬': "ドン", '梦': "モン", '光': "グワン", '夜': "イェ", '空': "コン",
-	'神': "シェン", '邪': "シェ", '重': "チョン", '财': "ツァイ", '番': "ファン", '组': "ズー", '节': "ジェ", '目': "ムー",
-	'视': "シー", '频': "ピン", '播': "ボー", '录': "ルー", '制': "ジー", '输': "シュー", '入': "ルー",
-	'确': "チュエ", '定': "ディン", '取': "チュー", '消': "シャオ", '保': "バオ", '存': "ツン", '印': "イン",
-	'运': "ユン", '行': "シン", '版': "バン", '载': "ツァイ", '装': "ジュワン", '配': "ペイ", '置': "ジー",
-	'名': "ミン", '称': "チョン", '列': "リエ", '表': "ビャオ", '库': "クー", '典': "ディエン", '支': "ジー", '持': "チー",
-	'英': "イン", '简': "ジェン", '单': "ダン", '自': "ズー", '义': "イー",
-	'感': "ガン", '众': "ジョン", '观': "グワン",
-	'评': "ピン", '论': "ルン", '转': "ジュワン", '注': "ジュー", '藏': "ツァン",
-	'使': "シー", '格': "ガー", '式': "シー", '服': "フー", '务': "ウー", '器': "チー", '接': "ジェ", '口': "コウ",
-	'源': "ユエン", '免': "ミエン", '费': "フェイ", '全': "チュエン", '部': "ブー", '无': "ウー", '法': "ファー", '每': "メイ",
-	'数': "シュー", '据': "ジュー", '模': "モー", '型': "シン", '效': "シャオ", '演': "イェン", '示': "シー", '默': "モー",
-	'认': "レン", '参': "ツァン", '速': "スー", '度': "ドゥー", '调': "ティアオ", '整': "ジョン", '绪': "シュー", '导': "ダオ",
 }
 
 func isASCIILetterRune(r rune) bool {

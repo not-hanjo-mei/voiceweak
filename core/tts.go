@@ -868,10 +868,14 @@ func (lv *LoadedVoice) synthesizeCore(text, emotionExpr string, speed, pitch int
 	return mix, lv.Vocoder.SampleRate, nil
 }
 
-// buildNormalizedSpanMap replicates AnalyzeWithOptions's user_dict matching and
-// normalizeJapaneseNumbers digit-to-kanji substitution on raw, returning the
-// normalized surface text and per-byte span index into chunkSpans.
+// buildNormalizedSpanMap replicates AnalyzeWithOptions's inline ruby, user_dict
+// matching, and digit-to-kanji substitution on raw, returning the normalized
+// surface text and per-byte span index into chunkSpans.
 func buildNormalizedSpanMap(raw string, rawSpan []int, ud *UserDict) (string, []int) {
+	return buildNormalizedSpanMapMode(raw, rawSpan, ud, false)
+}
+
+func buildNormalizedSpanMapMode(raw string, rawSpan []int, ud *UserDict, zhApprox bool) (string, []int) {
 	var out strings.Builder
 	out.Grow(len(raw))
 	outSpan := make([]int, 0, len(raw))
@@ -911,12 +915,15 @@ func buildNormalizedSpanMap(raw string, rawSpan []int, ud *UserDict) (string, []
 					}
 					break
 				}
-				emit(intToKanji(string(intPart)), sp)
+				emit(intToKanjiMode(string(intPart), zhApprox), sp)
 				if j+1 < len(rs) && (rs[j] == '.' || rs[j] == '．') {
 					if _, ok := isASCIIDigitRune(rs[j+1]); ok {
 						emit("点", segSpan[rOff[j]])
 						j++
 						kdig := []string{"ゼロ", "一", "二", "三", "四", "五", "六", "七", "八", "九"}
+						if zhApprox {
+							kdig[0] = "零"
+						}
 						for j < len(rs) {
 							if dj, ok := isASCIIDigitRune(rs[j]); ok {
 								emit(kdig[dj-'0'], segSpan[rOff[j]])
@@ -934,10 +941,31 @@ func buildNormalizedSpanMap(raw string, rawSpan []int, ud *UserDict) (string, []
 			i++
 		}
 	}
-	if ud != nil && len(ud.Entries) > 0 {
+	hasRubyOrEsc := strings.ContainsAny(raw, "{}\\")
+	if hasRubyOrEsc || (ud != nil && len(ud.Entries) > 0) {
 		segStart := 0
 		for pos := 0; pos < len(raw); {
-			if _, mlen, ok := ud.matchAt(raw, pos); ok {
+			if hasRubyOrEsc && raw[pos] == '\\' && pos+1 < len(raw) && (raw[pos+1] == '{' || raw[pos+1] == '}') {
+				if pos > segStart {
+					normSeg(raw[segStart:pos], rawSpan[segStart:pos])
+				}
+				emit(raw[pos+1:pos+2], rawSpan[pos+1])
+				pos += 2
+				segStart = pos
+				continue
+			}
+			if hasRubyOrEsc && raw[pos] == '{' {
+				if m, mlen, ok := matchInlineRuby(raw, pos); ok {
+					if pos > segStart {
+						normSeg(raw[segStart:pos], rawSpan[segStart:pos])
+					}
+					emit(m.Surface, rawSpan[pos])
+					pos += mlen
+					segStart = pos
+					continue
+				}
+			}
+			if _, mlen, ok := ud.matchAtMode(raw, pos, zhApprox); ok {
 				if pos > segStart {
 					normSeg(raw[segStart:pos], rawSpan[segStart:pos])
 				}
@@ -1087,7 +1115,7 @@ func (lv *LoadedVoice) synthesizeTagged(spans []textSpan, base tagState, ud *Use
 			lastAnalyzeErr = err
 			continue
 		}
-		normText, normSpan := buildNormalizedSpanMap(raw, rawSpan, ud)
+		normText, normSpan := buildNormalizedSpanMapMode(raw, rawSpan, ud, opts.ZhApprox)
 
 		// Map inner tokens [1 .. len(u.Tokens)-2] back to byte ranges in normText.
 		nInnerTok := len(u.Tokens) - 2
