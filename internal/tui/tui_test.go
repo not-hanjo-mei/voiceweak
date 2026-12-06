@@ -427,3 +427,34 @@ func TestPruneRecentTakesBudget(t *testing.T) {
 		t.Fatalf("newest oversized take must be retained, got %d", len(huge))
 	}
 }
+
+func TestTUIAnimationsAdvanceAndSettle(t *testing.T) {
+	p := palettes["rose-dark"]
+	b0 := renderBusyBar(p, 12, 0)
+	b3 := renderBusyBar(p, 12, 3)
+	if b0 == b3 {
+		t.Fatalf("expected busy shimmer bar to advance across ticks")
+	}
+	peaks := make([]float32, 24)
+	for i := range peaks {
+		peaks[i] = 0.45
+	}
+	wStaticA := renderWaveUnicode(p, peaks, 0.5, 20, false, 0)
+	wStaticB := renderWaveUnicode(p, peaks, 0.5, 20, false, 5)
+	if wStaticA != wStaticB {
+		t.Fatalf("paused waveform should remain static across ticks")
+	}
+	wPlayA := renderWaveUnicode(p, peaks, 0.5, 20, true, 0)
+	wPlayB := renderWaveUnicode(p, peaks, 0.5, 20, true, 3)
+	if wPlayA == wPlayB {
+		t.Fatalf("playing waveform should animate around playhead")
+	}
+	var m model
+	m.busy = true
+	m.flashTicks = 2
+	nm, _ := m.Update(tickMsg{})
+	m = nm.(model)
+	if m.animTick != 1 || m.flashTicks != 1 {
+		t.Fatalf("tickMsg state got animTick=%d flashTicks=%d (want 1, 1)", m.animTick, m.flashTicks)
+	}
+}

@@ -13,6 +13,12 @@ const (
 	animMedium = 210 * time.Millisecond
 )
 
+var (
+	springExpressive = ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.22}
+	springTactile    = ui.SpringOptions{Duration: 150 * time.Millisecond, Bounce: 0.14}
+	animColor        = ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}
+)
+
 var hueRamp = func() [25]ui.Color {
 	var ramp [25]ui.Color
 	for i := range ramp {
@@ -60,28 +66,32 @@ func NavRailItem(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, 
 
 	btn := ui.ButtonBase(c.Key(key)).
 		FillWidth().PaddingY(4).Cursor(ui.CursorPointer).Label(label).FocusRing(false)
-	pillW := btn.Animate("pillW", pickF(active, 56, 36), animMedium)
+	pillW := btn.Spring("pillW", pickF(active, 56, 28), springExpressive)
+	pillA := btn.Animate("pillA", pickF(active, 1, 0), animFast)
 	hovered := btn.Hovered()
 	pressed := btn.Pressed()
-	fg := sc.OnSurfaceVariant
+	targetFG := sc.OnSurfaceVariant
 	if active {
-		fg = sc.OnSecondaryContainer
+		targetFG = sc.OnSecondaryContainer
 	}
+	fg := btn.AnimateColor("fg", targetFG, animColor)
 	btn.Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
 			ui.Box(c).Size(56, 32).Draw(func(p *ui.Painter, r ui.Rect) {
-				if active {
+				if pillA > 0.01 {
 					bg := sc.SecondaryContainer
-					if pressed {
+					if active && pressed {
 						bg = StateLayer(bg, sc.OnSecondaryContainer, 0.12)
-					} else if hovered {
+					} else if active && hovered {
 						bg = StateLayer(bg, sc.OnSecondaryContainer, 0.08)
 					}
-					px := r.X + (r.W-pillW)/2
-					p.Fill(ui.Rect{X: px, Y: r.Y, W: pillW, H: r.H}, bg, r.H/2)
-				} else if pressed {
+					w := min(max(pillW, 12), r.W)
+					px := r.X + (r.W-w)/2
+					p.Fill(ui.Rect{X: px, Y: r.Y, W: w, H: r.H}, bg.Alpha(pillA), r.H/2)
+				}
+				if !active && pressed {
 					p.Fill(r, sc.OnSurface.Alpha(0.11), r.H/2)
-				} else if hovered {
+				} else if !active && hovered {
 					p.Fill(r, sc.OnSurface.Alpha(0.06), r.H/2)
 				}
 				ir := ui.Rect{X: r.X + (r.W-20)/2, Y: r.Y + (r.H-20)/2, W: 20, H: 20}
@@ -104,23 +114,27 @@ func NavBarItem(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, a
 	btn := ui.ButtonBase(c.Key(key)).
 		Grow(1).MinWidth(0).FillHeight().PaddingY(4).
 		Cursor(ui.CursorPointer).Label(label).FocusRing(false)
-	pillW := btn.Animate("pillW", pickF(active, 52, 30), animMedium)
+	pillW := btn.Spring("pillW", pickF(active, 52, 24), springExpressive)
+	pillA := btn.Animate("pillA", pickF(active, 1, 0), animFast)
 	pressed := btn.Pressed()
-	fg := sc.OnSurfaceVariant
+	targetFG := sc.OnSurfaceVariant
 	if active {
-		fg = sc.OnSecondaryContainer
+		targetFG = sc.OnSecondaryContainer
 	}
+	fg := btn.AnimateColor("fg", targetFG, animColor)
 	btn.Children(func() {
 		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(3).Children(func() {
 			ui.Box(c).Size(52, 28).Draw(func(p *ui.Painter, r ui.Rect) {
-				if active {
+				if pillA > 0.01 {
 					bg := sc.SecondaryContainer
-					if pressed {
+					if active && pressed {
 						bg = StateLayer(bg, sc.OnSecondaryContainer, 0.12)
 					}
-					px := r.X + (r.W-pillW)/2
-					p.Fill(ui.Rect{X: px, Y: r.Y, W: pillW, H: r.H}, bg, r.H/2)
-				} else if pressed {
+					w := min(max(pillW, 12), r.W)
+					px := r.X + (r.W-w)/2
+					p.Fill(ui.Rect{X: px, Y: r.Y, W: w, H: r.H}, bg.Alpha(pillA), r.H/2)
+				}
+				if !active && pressed {
 					p.Fill(r, sc.OnSurface.Alpha(0.11), r.H/2)
 				}
 				ir := ui.Rect{X: r.X + (r.W-20)/2, Y: r.Y + (r.H-20)/2, W: 20, H: 20}
@@ -254,8 +268,10 @@ func Button(c *ui.Context, sc Scheme, key any, label string, icon *ui.SVG, varia
 		bg = StateLayer(pickC(bg.A == 0, sc.Surface, bg), fg, 0.08)
 	}
 
-	rad := btn.Animate("rad", pickF(btn.Pressed() && !disabled, 12, 20), animFast)
-	btn.Background(bg).Radius(rad)
+	rad := btn.Spring("rad", pickF(btn.Pressed() && !disabled, 12, 20), springTactile)
+	scale := btn.Spring("sc", pickF(btn.Pressed() && !disabled, 0.96, 1.0), springTactile)
+	animBG := btn.AnimateColor("bg", bg, animColor)
+	btn.Background(animBG).Radius(max(rad, 4)).TransformOrigin(0.5, 0.5).Scale(scale, scale)
 	if bw > 0 {
 		btn.Border(bw, border)
 	}
@@ -314,7 +330,9 @@ func IconButton(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, s
 	if btn.Pressed() && !disabled {
 		targetR = size * 0.28
 	}
-	rad := btn.Animate("r", targetR, animFast)
+	rad := btn.Spring("r", targetR, springTactile)
+	scale := btn.Spring("sc", pickF(btn.Pressed() && !disabled, 0.92, 1.0), springTactile)
+	animBG := btn.AnimateColor("bg", bg, animColor)
 	iconSz := size * 0.48
 	if iconSz < 16 {
 		iconSz = 16
@@ -322,7 +340,7 @@ func IconButton(c *ui.Context, sc Scheme, key any, icon *ui.SVG, label string, s
 	if iconSz > 24 {
 		iconSz = 24
 	}
-	btn.Background(bg).Radius(rad)
+	btn.Background(animBG).Radius(max(rad, 4)).TransformOrigin(0.5, 0.5).Scale(scale, scale)
 	if bw > 0 {
 		btn.Border(bw, border)
 	}
@@ -358,7 +376,10 @@ func Chip(c *ui.Context, sc Scheme, key any, label string, selected, showCheck, 
 	} else if btn.Hovered() {
 		bg = StateLayer(pickC(bg.A == 0, sc.Surface, bg), fg, 0.08)
 	}
-	btn.Background(bg)
+	animBG := btn.AnimateColor("bg", bg, animColor)
+	rad := btn.Spring("r", pickF(selected, 12, 9), springTactile)
+	scale := btn.Spring("sc", pickF(btn.Pressed() && !disabled, 0.95, 1.0), springTactile)
+	btn.Background(animBG).Radius(max(rad, 4)).TransformOrigin(0.5, 0.5).Scale(scale, scale)
 	if bw > 0 {
 		btn.Border(bw, border)
 	}
@@ -515,7 +536,8 @@ func Slider(c *ui.Context, sc Scheme, key any, value *float64, lo, hi float64, o
 	}
 	hovered := sl.Hovered()
 	focused := sl.FocusVisible()
-	hw := sl.Animate("hw", pickF(pressed, 2.5, 4.0), animFast)
+	hw := sl.Spring("hw", pickF(pressed, 2.5, 4.0), springTactile)
+	hh := sl.Spring("hh", pickF(pressed, handleH+3, handleH), springTactile)
 	waveAmp := float32(0)
 	if opts.Wavy {
 		waveAmp = sl.Animate("wa", pickF(opts.Waving, 2.3, 0), animMedium)
@@ -623,9 +645,9 @@ func Slider(c *ui.Context, sc Scheme, key any, value *float64, lo, hi float64, o
 		}
 
 		// Vertical pill handle bar
-		p.Fill(ui.Rect{X: hx - hw/2, Y: cy - handleH/2, W: hw, H: handleH}, handleCol, hw/2)
+		p.Fill(ui.Rect{X: hx - hw/2, Y: cy - hh/2, W: hw, H: hh}, handleCol, hw/2)
 		if focused {
-			p.Stroke(ui.Rect{X: hx - hw/2 - 3, Y: cy - handleH/2 - 3, W: hw + 6, H: handleH + 6}, sc.Secondary, 5, 2)
+			p.Stroke(ui.Rect{X: hx - hw/2 - 3, Y: cy - hh/2 - 3, W: hw + 6, H: hh + 6}, sc.Secondary, 5, 2)
 		}
 	})
 	return changed
@@ -636,32 +658,31 @@ func Switch(c *ui.Context, sc Scheme, key any, on *bool, label string) bool {
 	sw := ui.SwitchBase(c.Key(key), on).
 		Size(52, 32).Cursor(ui.CursorPointer).Label(label).FocusRing(false)
 
-	t := sw.Animate("on", pickF(*on, 1, 0), animFast)
+	t := sw.Spring("on", pickF(*on, 1, 0), ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.24})
+	tc := min(max(t, 0), 1)
 	hovered := sw.Hovered()
 	pressed := sw.Pressed()
+	pressBoost := sw.Animate("pb", pickF(pressed, 3, 0), animFast)
 
 	sw.Draw(func(p *ui.Painter, r ui.Rect) {
-		trackCol := sc.SurfaceContainerHighest.Mix(sc.Primary, t)
+		trackCol := sc.SurfaceContainerHighest.Mix(sc.Primary, tc)
 		if hovered || pressed {
 			trackCol = StateLayer(trackCol, pickC(*on, sc.OnPrimary, sc.OnSurface), pickF(pressed, 0.12, 0.06))
 		}
 		p.Fill(r, trackCol, r.H/2)
-		if t < 0.99 {
-			p.Stroke(r, sc.Outline.Alpha(1-t), r.H/2, 1.75)
+		if tc < 0.99 {
+			p.Stroke(r, sc.Outline.Alpha(1-tc), r.H/2, 1.75)
 		}
 
-		thumbD := 16 + 8*t
-		if pressed {
-			thumbD += 3
-		}
+		thumbD := 16 + 8*tc + pressBoost
 		cx := r.X + 16 + (r.W-32)*t
 		cy := r.Y + r.H/2
-		thumbCol := sc.Outline.Mix(sc.OnPrimary, t)
+		thumbCol := sc.Outline.Mix(sc.OnPrimary, tc)
 		p.Fill(ui.Rect{X: cx - thumbD/2, Y: cy - thumbD/2, W: thumbD, H: thumbD}, thumbCol, thumbD/2)
 
-		if t > 0.45 {
+		if tc > 0.45 {
 			ir := ui.Rect{X: cx - 7, Y: cy - 7, W: 14, H: 14}
-			p.Icon(IconCheck, ir, sc.Primary.Alpha((t-0.45)/0.55))
+			p.Icon(IconCheck, ir, sc.Primary.Alpha((tc-0.45)/0.55))
 		}
 	})
 	return sw.Changed()
@@ -787,6 +808,50 @@ func PaletteCardWidth(c *ui.Context, sc Scheme, seed ui.Color, meta PaletteMeta,
 		})
 	})
 	return btn.Clicked()
+}
+
+// IndeterminateBar draws a slim MD3 Expressive indeterminate linear progress
+// bar. It schedules GPU repaint ticks at 30 fps only while rendered and active
+// (respecting ReduceMotion).
+func IndeterminateBar(c *ui.Context, sc Scheme, key any) {
+	reduceMotion := c.Preferences().ReduceMotion
+	ui.Box(c.Key(key)).FillWidth().Height(4).
+		Transition(ui.ElementTransition{
+			Duration:     180 * time.Millisecond,
+			ExitDuration: 140 * time.Millisecond,
+			Enter:        &ui.Motion{Opacity: 0, Collapse: true},
+			Exit:         &ui.Motion{Opacity: 0, Collapse: true},
+		}).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			if r.W <= 4 {
+				return
+			}
+			rad := r.H / 2
+			p.Fill(r, sc.SecondaryContainer, rad)
+			if reduceMotion {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * 0.45, H: r.H}, sc.Primary, rad)
+				return
+			}
+			p.AnimationFrameRate(30)
+			phase := float32(p.Now().UnixMilli()%1400) / 1400.0
+			p.Clip(r, rad, func() {
+				// Primary wide capsule sweeping across with ease-in-out timing.
+				u1 := min(phase/0.75, 1)
+				e1 := u1 * u1 * (3 - 2*u1)
+				w1 := r.W * (0.22 + 0.30*float32(math.Sin(math.Pi*float64(u1))))
+				x1 := r.X - w1 + (r.W+w1)*e1
+				p.Fill(ui.Rect{X: x1, Y: r.Y, W: w1, H: r.H}, sc.Primary, rad)
+
+				// Trailing shorter capsule starting midway through the cycle.
+				if phase > 0.42 {
+					u2 := min((phase-0.42)/0.58, 1)
+					e2 := 1 - (1-u2)*(1-u2)
+					w2 := r.W * (0.14 + 0.16*float32(math.Sin(math.Pi*float64(u2))))
+					x2 := r.X - w2 + (r.W+w2)*e2
+					p.Fill(ui.Rect{X: x2, Y: r.Y, W: w2, H: r.H}, sc.Tertiary, rad)
+				}
+			})
+		})
 }
 
 func pickF(cond bool, a, b float32) float32 {

@@ -91,3 +91,24 @@ func TestTouchSafeSliderYieldsToVerticalScroll(t *testing.T) {
 		t.Fatalf("tap did not move slider: val=%v (want ~25)", val)
 	}
 }
+
+func TestIndeterminateBarAndSwitchSpringRender(t *testing.T) {
+	sc := BuildScheme(ColorFromHue(340), PaletteStyle(""), true)
+	on := false
+	busy := true
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).FillWidth().Padding(12).Gap(10).Children(func() {
+			Switch(c, sc, "sw", &on, "Toggle")
+			if busy {
+				IndeterminateBar(c, sc, "bar")
+			}
+		})
+	}, 260, 120)
+	tt.Click("Toggle")
+	if !on {
+		t.Fatal("expected Switch click to toggle state on")
+	}
+	tt.Frame()
+	busy = false
+	tt.Frame()
+}

@@ -238,6 +238,8 @@ type model struct {
 	zhApprox    bool
 	busy        bool
 	spin        spinner.Model
+	animTick    int
+	flashTicks  int // brief highlight countdown after synthesis completes
 	status      string
 	statusErr   bool
 
@@ -830,12 +832,20 @@ func (m *model) cleanup() {
 	}
 }
 
-func tickCmd() tea.Cmd {
-	return tea.Tick(120*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+func tickCmd(active bool) tea.Cmd {
+	interval := 240 * time.Millisecond
+	if active {
+		interval = 80 * time.Millisecond
+	}
+	return tea.Tick(interval, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+func (m model) isAnimating() bool {
+	return m.playing || m.busy || m.flashTicks > 0
 }
 
 func (m model) Init() tea.Cmd {
-	return tickCmd()
+	return tickCmd(false)
 }
 
 func (m model) isTyping() bool {
@@ -868,7 +878,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.playing = false
 		}
-		return m, tickCmd()
+		if m.playing || m.busy {
+			m.animTick++
+		}
+		if m.flashTicks > 0 {
+			m.flashTicks--
+		}
+		return m, tickCmd(m.isAnimating())
 
 	case synthDoneMsg:
 		m.busy = false
@@ -880,6 +896,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		tk := msg.take
 		m.takes = pruneRecentTakes(append([]*synthTake{tk}, m.takes...), maxRecentTakes, maxRecentTakesBytes)
 		m.takeCursor = 0
+		m.flashTicks = 10
 		m.statusErr = false
 		m.status = fmt.Sprintf(m.tr().ReadyFmt, tk.Duration.Seconds(), tk.Elapsed.Round(time.Millisecond))
 		m.playTake(tk, true)
@@ -1462,9 +1479,14 @@ func (m model) mark(key, s string) string {
 }
 
 func (m model) renderHeader(p tuiPalette, tr *i18n.Catalog, w int) string {
+	brandGlyph := "◆"
+	if m.busy {
+		glyphs := []string{"◆", "◈", "◇", "◈"}
+		brandGlyph = glyphs[m.animTick%len(glyphs)]
+	}
 	brand := lipgloss.NewStyle().
 		Bold(true).Foreground(p.primary).Background(p.card).
-		Padding(0, 1).Render("◆ voiceweak")
+		Padding(0, 1).Render(brandGlyph + " voiceweak")
 
 	tabs := []struct {
 		id    tabID
@@ -1644,7 +1666,19 @@ func (m model) renderStudio(p tuiPalette, tr *i18n.Catalog, w, h int) string {
 		stCol = p.danger
 	}
 	stMaxW := max(leftW-6-lipgloss.Width(btns)-2, 8)
-	stRendered := lipgloss.NewStyle().Foreground(stCol).Background(p.card).Render(truncateWidth(stText, stMaxW))
+	var stRendered string
+	if m.busy {
+		barW := clampI(min(stMaxW/3, 14), 6, 14)
+		shimmer := renderBusyBar(p, barW, m.animTick)
+		msgW := max(stMaxW-barW-1, 4)
+		stRendered = shimmer + lipgloss.NewStyle().Background(p.card).Render(" ") +
+			lipgloss.NewStyle().Foreground(p.primary).Background(p.card).Render(truncateWidth(stText, msgW))
+	} else {
+		if m.flashTicks > 0 && !m.statusErr {
+			stCol = p.tertiary
+		}
+		stRendered = lipgloss.NewStyle().Foreground(stCol).Background(p.card).Render(truncateWidth(stText, stMaxW))
+	}
 	actGap := max(leftW-6-lipgloss.Width(stRendered)-lipgloss.Width(btns), 1)
 	actLine := stRendered + lipgloss.NewStyle().Background(p.card).Render(strings.Repeat(" ", actGap)) + btns
 
@@ -1690,13 +1724,20 @@ func (m model) renderStudio(p tuiPalette, tr *i18n.Catalog, w, h int) string {
 			}
 			mark := "  "
 			if m.activeTake != nil && m.activeTake.ID == tk.ID {
-				mark = pickStr(m.playing, "▶ ", "● ")
+				if m.playing {
+					eq := []string{"▂ ", "▅ ", "▇ ", "▄ "}
+					mark = eq[(m.animTick+i)%len(eq)]
+				} else {
+					mark = "● "
+				}
 			}
 			durStr := formatDur(tk.Duration)
 			txtW := max(rightW-14-lipgloss.Width(durStr), 8)
 			line := fmt.Sprintf("%s%s  %s", mark, padWidth(truncateWidth(tk.Text, txtW), txtW), durStr)
 			st := lipgloss.NewStyle().Foreground(p.text).Background(p.card)
-			if m.pane == paneTakes && i == m.takeCursor {
+			if i == 0 && m.flashTicks > 0 && m.flashTicks%2 == 1 {
+				st = lipgloss.NewStyle().Bold(true).Foreground(p.tertiary).Background(p.secBg)
+			} else if m.pane == paneTakes && i == m.takeCursor {
 				st = lipgloss.NewStyle().Bold(true).Foreground(p.secondary).Background(p.secBg)
 			} else if m.activeTake != nil && m.activeTake.ID == tk.ID {
 				st = lipgloss.NewStyle().Foreground(p.primary).Background(p.card)
@@ -2052,7 +2093,7 @@ func (m model) renderFooter(p tuiPalette, tr *i18n.Catalog, w int) string {
 			lipgloss.NewStyle().Foreground(p.muted).Background(p.cardAlt).Render(truncateWidth(sub, 18))
 		pos := time.Duration(m.seekFrac * float64(tk.Duration))
 		timeStr = fmt.Sprintf("%s / %s", formatDur(pos), formatDur(tk.Duration))
-		wave = m.mark("player:wave", renderWaveUnicode(p, tk.Peaks, m.seekFrac, max(min(w-lipgloss.Width(title)-36, 36), 12)))
+		wave = m.mark("player:wave", renderWaveUnicode(p, tk.Peaks, m.seekFrac, max(min(w-lipgloss.Width(title)-36, 36), 12), m.playing, m.animTick))
 	} else {
 		vn := tr.NoVoicebank
 		if v := m.currentVoice(); v != nil {
@@ -2102,7 +2143,29 @@ func (m model) sectionTitle(p tuiPalette, title, right string, avail int, focuse
 	return tl + strings.Repeat(" ", gap) + rt
 }
 
-func renderWaveUnicode(p tuiPalette, peaks []float32, frac float64, width int) string {
+func renderBusyBar(p tuiPalette, width, tick int) string {
+	width = max(width, 4)
+	pillW := max(width/3, 2)
+	span := width + pillW
+	pos := (tick % span) - pillW
+	act := lipgloss.NewStyle().Bold(true).Foreground(p.primary).Background(p.card)
+	trail := lipgloss.NewStyle().Foreground(p.tertiary).Background(p.card)
+	dim := lipgloss.NewStyle().Foreground(p.border).Background(p.card)
+	var b strings.Builder
+	for i := 0; i < width; i++ {
+		switch {
+		case i >= pos && i < pos+pillW:
+			b.WriteString(act.Render("━"))
+		case i == pos-1 || i == pos+pillW:
+			b.WriteString(trail.Render("─"))
+		default:
+			b.WriteString(dim.Render("─"))
+		}
+	}
+	return b.String()
+}
+
+func renderWaveUnicode(p tuiPalette, peaks []float32, frac float64, width int, playing bool, tick int) string {
 	blocks := []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
 	frac = clampF(frac, 0, 1)
 	ph := int(math.Round(frac * float64(max(width-1, 1))))
@@ -2120,6 +2183,14 @@ func renderWaveUnicode(p tuiPalette, peaks []float32, frac float64, width int) s
 		if len(peaks) > 0 {
 			pi := i * len(peaks) / width
 			pk = peaks[pi]
+		}
+		if playing {
+			// Gentle localized breathing motion around the active playhead.
+			dist := math.Abs(float64(i - ph))
+			if dist < 6 {
+				env := (1.0 - dist/6.0) * 0.28
+				pk = float32(clampF(float64(pk)+env*math.Sin(float64(tick)*0.85+float64(i)*0.75), 0.08, 1.0))
+			}
 		}
 		bi := clampI(int(math.Round(float64(pk)*float64(len(blocks)-1))), 0, len(blocks)-1)
 		ch := string(blocks[bi])

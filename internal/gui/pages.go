@@ -57,16 +57,28 @@ func (a *App) view(c *ui.Context) {
 
 	if compact {
 		hideChromeForIME := isMobileOS() && winH > 0 && winH < 560 && c.FocusTakesText()
-		ui.Column(c).Fill().Background(sc.Surface).Children(func() {
+		rootCol := ui.Column(c.Key("mobile-root")).Fill()
+		rootCol.Background(rootCol.AnimateColor("bg", sc.Surface, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})).Children(func() {
 			a.viewTopBar(c, sc, tr, true)
 
 			ui.Box(c).Grow(1).FillWidth().Clip().Children(func() {
-				ui.Scroll(c.Key(a.page)).Fill().Padding(4, 14, 18, 14).Children(renderPage)
+				ui.Scroll(c.Key(a.page)).Fill().Padding(4, 14, 18, 14).
+					Transition(ui.ElementTransition{
+						Duration: 190 * time.Millisecond,
+						Ease:     ui.EaseOut,
+						Enter:    &ui.Motion{Y: 12, Opacity: 0},
+					}).Children(renderPage)
 
 				if a.toastMsg != "" && time.Now().Before(a.toastUntil) {
 					ui.Box(c.Key("toast")).Absolute().Left(14).Right(14).Bottom(8).ZIndex(30).
 						Padding(10, 14).Radius(14).Background(sc.InverseSurface).
-						Shadow(0, 4, 14, 0, sc.Shadow).Children(func() {
+						Shadow(0, 4, 14, 0, sc.Shadow).
+						Transition(ui.ElementTransition{
+							Duration:     200 * time.Millisecond,
+							ExitDuration: 140 * time.Millisecond,
+							Enter:        &ui.Motion{Y: 14, Scale: 0.94, Opacity: 0},
+							Exit:         &ui.Motion{Y: 10, Scale: 0.96, Opacity: 0},
+						}).Children(func() {
 						ui.Text(c, a.toastMsg).FontSize(12).FontWeight(500).
 							TextColor(sc.InverseOnSurface).MaxLines(3).Ellipsis("…")
 					})
@@ -83,24 +95,37 @@ func (a *App) view(c *ui.Context) {
 	}
 
 	// Tinted outer shell (MD3 Expressive desktop frame).
-	ui.Row(c).Fill().Background(sc.SurfaceContainerLow).Padding(10, 10, 10, 0).Children(func() {
+	shellRow := ui.Row(c.Key("desktop-shell")).Fill().Padding(10, 10, 10, 0)
+	shellRow.Background(shellRow.AnimateColor("bg", sc.SurfaceContainerLow, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})).Children(func() {
 		a.viewNavRail(c, sc, tr)
 
 		// Large elevated rounded content sheet floating inside the tinted shell.
-		ui.Box(c).Grow(1).FillHeight().Radius(24).Background(sc.Surface).Clip().
-			Border(1, sc.OutlineVariant.Alpha(0.35)).Children(func() {
+		sheet := ui.Box(c.Key("desktop-sheet")).Grow(1).FillHeight().Radius(24).Clip().
+			Border(1, sc.OutlineVariant.Alpha(0.35))
+		sheet.Background(sheet.AnimateColor("bg", sc.Surface, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})).Children(func() {
 			ui.Column(c).Fill().Children(func() {
 				a.viewTopBar(c, sc, tr, false)
 
 				// Scrollable page body reserving space for the floating player bar.
-				ui.Scroll(c.Key(a.page)).Grow(1).FillWidth().Padding(4, 28, 114, 28).Children(renderPage)
+				ui.Scroll(c.Key(a.page)).Grow(1).FillWidth().Padding(4, 28, 114, 28).
+					Transition(ui.ElementTransition{
+						Duration: 190 * time.Millisecond,
+						Ease:     ui.EaseOut,
+						Enter:    &ui.Motion{Y: 12, Opacity: 0},
+					}).Children(renderPage)
 			})
 
 			// Floating toast notification above the player bar.
 			if a.toastMsg != "" && time.Now().Before(a.toastUntil) {
 				ui.Box(c.Key("toast")).Absolute().Right(22).Bottom(102).ZIndex(30).
 					Padding(10, 16).Radius(14).Background(sc.InverseSurface).
-					Shadow(0, 4, 14, 0, sc.Shadow).Children(func() {
+					Shadow(0, 4, 14, 0, sc.Shadow).
+					Transition(ui.ElementTransition{
+						Duration:     200 * time.Millisecond,
+						ExitDuration: 140 * time.Millisecond,
+						Enter:        &ui.Motion{Y: 14, Scale: 0.94, Opacity: 0},
+						Exit:         &ui.Motion{Y: 10, Scale: 0.96, Opacity: 0},
+					}).Children(func() {
 					ui.Text(c, a.toastMsg).FontSize(12.5).FontWeight(500).TextColor(sc.InverseOnSurface)
 				})
 				c.After(time.Until(a.toastUntil) + 20*time.Millisecond)
@@ -432,6 +457,9 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact
 						a.synthesizeAsync(true)
 					}
 				})
+				if a.synthesizing {
+					md3.IndeterminateBar(c, sc, "synth-progress")
+				}
 			})
 		}
 
@@ -524,12 +552,20 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact
 					for i, tk := range a.takes {
 						isActive := a.activeTake != nil && a.activeTake.ID == tk.ID
 						row := ui.ButtonBase(c.Key(tk.ID)).FillWidth().Padding(8, pickFloat(compact, 8, 12)).Radius(14).
-							Cursor(ui.CursorPointer).Label(truncateRunes(tk.Text, 36)).FocusRing(false)
+							Cursor(ui.CursorPointer).Label(truncateRunes(tk.Text, 36)).FocusRing(false).
+							Transition(ui.ElementTransition{
+								Duration:     210 * time.Millisecond,
+								ExitDuration: 150 * time.Millisecond,
+								Enter:        &ui.Motion{Y: -8, Opacity: 0, Collapse: true},
+								Exit:         &ui.Motion{Opacity: 0, Collapse: true},
+							})
+						rowBG := ui.Transparent
 						if isActive {
-							row.Background(sc.SecondaryContainer)
+							rowBG = sc.SecondaryContainer
 						} else if row.Hovered() {
-							row.Background(sc.SurfaceContainer)
+							rowBG = sc.SurfaceContainer
 						}
+						row.Background(row.AnimateColor("bg", rowBG, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}))
 						var exportClicked, shareClicked, deleteClicked bool
 						row.Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(pickFloat(compact, 8, 12)).Children(func() {
@@ -572,7 +608,9 @@ func (a *App) viewStudio(c *ui.Context, sc md3.Scheme, tr *i18n.Catalog, compact
 								a.stopTake()
 								a.activeTake = nil
 							}
-							a.takes = append(a.takes[:i], a.takes[i+1:]...)
+							copy(a.takes[i:], a.takes[i+1:])
+							a.takes[len(a.takes)-1] = nil
+							a.takes = a.takes[:len(a.takes)-1]
 							break
 						} else if row.Clicked() {
 							a.loadTake(tk, true)
