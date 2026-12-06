@@ -2,6 +2,7 @@ package md3
 
 import (
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -387,11 +388,23 @@ type SliderOpts struct {
 	Wavy       bool    // animate active track as a gentle sine wave when Waving
 	Waving     bool
 	Disabled   bool
+	TouchSafe  bool  // yield vertical touch pans to parent Scroll (auto-on on Android/iOS)
 	Pressed    *bool // optional output flag: true while pointer holds the slider
+}
+
+type touchSliderState struct {
+	wasPressed bool
+	scrubbing  bool
+	startX     float32
+	startY     float32
+	lastX      float32
 }
 
 // Slider renders an MD3 Expressive slider with a crisp vertical pill handle,
 // flanking track gap, rounded active/inactive capsules, and trailing stop dot.
+// On touch platforms (or when opts.TouchSafe is set), it uses pointer tracking
+// without ui.SliderBase's unconditional draggable flag so vertical drags inside
+// a ui.Scroll yield cleanly to page scrolling without jumping the slider value.
 func Slider(c *ui.Context, sc Scheme, key any, value *float64, lo, hi float64, opts SliderOpts) bool {
 	trackH := opts.TrackH
 	if trackH <= 0 {
@@ -407,12 +420,89 @@ func Slider(c *ui.Context, sc Scheme, key any, value *float64, lo, hi float64, o
 	if opts.HitH > minH {
 		minH = opts.HitH
 	}
-	sl := ui.SliderBase(c.Key(key), value, lo, hi).
-		Height(minH).PaddingX(padX).Grow(1).MinWidth(48).
-		Cursor(pickCursor(!opts.Disabled, ui.CursorPointer, ui.CursorDefault)).
-		Disabled(opts.Disabled).FocusRing(false)
-	if opts.Label != "" {
-		sl.Label(opts.Label)
+	touchSafe := opts.TouchSafe || runtime.GOOS == "android" || runtime.GOOS == "ios"
+
+	var (
+		sl      ui.Element
+		pressed bool
+		changed bool
+	)
+	if touchSafe {
+		sl = ui.Box(c.Key(key)).
+			Height(minH).PaddingX(padX).Grow(1).MinWidth(48).
+			Cursor(pickCursor(!opts.Disabled, ui.CursorPointer, ui.CursorDefault)).
+			Disabled(opts.Disabled).Focusable().FocusRing(false).
+			Role(ui.RoleSlider).Range(lo, hi, *value)
+		if opts.Label != "" {
+			sl.Label(opts.Label)
+		}
+		clicked := sl.Clicked()
+		rawPressed := sl.Pressed()
+		px, py, _ := sl.PointerPosition()
+		st := ui.Local(sl, "touch-sl", func() touchSliderState { return touchSliderState{} })
+		bounds := sl.Bounds()
+		setFromX := func(x float32) bool {
+			x0, x1 := padX, bounds.W-padX
+			if x1 <= x0+1 || hi <= lo {
+				return false
+			}
+			f := min(max((x-x0)/(x1-x0), 0), 1)
+			next := lo + float64(f)*(hi-lo)
+			if next != *value {
+				*value = next
+				return true
+			}
+			return false
+		}
+		if opts.Disabled {
+			st.wasPressed = false
+			st.scrubbing = false
+		} else if rawPressed {
+			if !st.wasPressed {
+				st.wasPressed = true
+				st.scrubbing = false
+				st.startX, st.startY = px, py
+				st.lastX = px
+			} else {
+				st.lastX = px
+				if !st.scrubbing {
+					dx := px - st.startX
+					if dx < 0 {
+						dx = -dx
+					}
+					dy := py - st.startY
+					if dy < 0 {
+						dy = -dy
+					}
+					if dx >= 6 && dx >= dy {
+						st.scrubbing = true
+					}
+				}
+				if st.scrubbing {
+					changed = setFromX(px)
+				}
+			}
+		} else if st.wasPressed {
+			// Commit only on genuine tap (not when vertical scroll canceled press).
+			if !st.scrubbing && clicked {
+				changed = setFromX(st.lastX)
+			}
+			st.wasPressed = false
+			st.scrubbing = false
+		} else if clicked {
+			changed = setFromX(px)
+		}
+		pressed = st.scrubbing
+	} else {
+		sl = ui.SliderBase(c.Key(key), value, lo, hi).
+			Height(minH).PaddingX(padX).Grow(1).MinWidth(48).
+			Cursor(pickCursor(!opts.Disabled, ui.CursorPointer, ui.CursorDefault)).
+			Disabled(opts.Disabled).FocusRing(false)
+		if opts.Label != "" {
+			sl.Label(opts.Label)
+		}
+		pressed = sl.Pressed()
+		changed = sl.Changed()
 	}
 
 	frac := float32(0)
@@ -420,7 +510,6 @@ func Slider(c *ui.Context, sc Scheme, key any, value *float64, lo, hi float64, o
 		frac = float32((*value - lo) / (hi - lo))
 	}
 	frac = min(max(frac, 0), 1)
-	pressed := sl.Pressed()
 	if opts.Pressed != nil {
 		*opts.Pressed = pressed
 	}
@@ -539,7 +628,7 @@ func Slider(c *ui.Context, sc Scheme, key any, value *float64, lo, hi float64, o
 			p.Stroke(ui.Rect{X: hx - hw/2 - 3, Y: cy - handleH/2 - 3, W: hw + 6, H: handleH + 6}, sc.Secondary, 5, 2)
 		}
 	})
-	return sl.Changed()
+	return changed
 }
 
 // Switch renders an MD3 Expressive pill toggle with a checkmark inside the active thumb.
